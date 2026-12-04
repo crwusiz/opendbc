@@ -265,6 +265,10 @@ struct CarState {
   autoHold @89 :Int32;
   tpms @90 :Tpms;
   ignoreLimitTimer @91 :Float32;
+  leftBlinkerStalkCount @92 :UInt8;  # wraps on each observed left lever press
+  rightBlinkerStalkCount @93 :UInt8; # wraps on each observed right lever press
+  blinkerLever @94 :UInt8;           # 0 released, 1 one-touch, 2 latched
+  blinkerLamp @95 :UInt8;            # raw lamp mask: 1 left, 2 right, 3 hazards
 
   struct Tpms {
     fl @0 :Float32;
@@ -463,6 +467,7 @@ struct CarControl {
     leadDistance @11: Float32;
     leadRelSpeed @12: Float32;
     leadRadar @13: Int16;
+    suppressBlinkerHold @14 :Bool;  # The APRK/SPAS session owns the indicators.
 
     enum VisualAlert {
       # these are the choices from the Honda

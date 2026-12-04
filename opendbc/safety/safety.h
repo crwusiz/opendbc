@@ -196,6 +196,10 @@ static bool rx_hook_copy(const CANPacket_t *msg) {
   // Handles gas, brake, and regen paddle
   generic_rx_checks();
 
+  if (valid && (safety_setup.current_hooks->rx_observe != NULL)) {
+    safety_setup.current_hooks->rx_observe(msg);
+  }
+
   // the relay malfunction hook runs on all incoming rx messages.
   // check all applicable tx msgs for liveness on sending bus.
   // used to detect a relay malfunction or control messages from disabled ECUs like the radar

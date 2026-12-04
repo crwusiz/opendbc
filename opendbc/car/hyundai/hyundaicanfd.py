@@ -15,6 +15,45 @@ LaneChangeDirection = log.LaneChangeDirection
 TurnDirection = log.Desire
 
 LANE_LINE_UNSEEN = 14  # Ordinary absence; 1 remains the off phase of a departure warning.
+BLINK_HOLD_CROSS_NEAR_M = 1.0
+BLINK_HOLD_CROSS_JUMP_M = 1.5
+BLINK_HOLD_RELEASE_PROGRESS = 0.6
+
+
+class BlinkerHold:
+  def __init__(self):
+    self.desire = 0
+    self.closest_line = float("inf")
+    self.crossed = False
+    self.released = False
+
+  def update(self, model, desire):
+    if desire != self.desire:
+      self.desire = desire
+      self.closest_line = float("inf")
+      self.crossed = False
+      self.released = False
+    if desire not in (3, 4) or self.released:
+      return 0
+
+    lines = model.laneLines
+    if len(lines) < 3 or not len(lines[1].y) or not len(lines[2].y):
+      return desire
+    target, other = (1, 2) if desire == 3 else (2, 1)
+    target_distance, other_distance = abs(lines[target].y[0]), abs(lines[other].y[0])
+    if not (isfinite(target_distance) and isfinite(other_distance)):
+      return desire
+
+    # The model can relabel the crossed line over several frames. Compare
+    # with the closest approach to spot that change.
+    self.closest_line = min(self.closest_line, target_distance)
+    if self.closest_line < BLINK_HOLD_CROSS_NEAR_M and target_distance - self.closest_line > BLINK_HOLD_CROSS_JUMP_M:
+      self.crossed = True
+    lane_width = target_distance + other_distance
+    if self.crossed and lane_width > 0 and other_distance >= (BLINK_HOLD_RELEASE_PROGRESS - 0.5) * lane_width:
+      self.released = True
+      return 0
+    return desire
 
 
 class LaneLineVisibility:
@@ -349,13 +388,11 @@ def create_acc_control(packer, CP, CC, CS, CAN, accel_last, accel, stopping, set
 
 
 def create_spas_messages(packer, CC, CAN):
-  ret = []
-  ret.append(packer.make_can_msg("SPAS1", CAN.ECAN, {}))
-  blink = 0
-  if CC.leftBlinker: blink = 3
-  elif CC.rightBlinker: blink = 4
-  ret.append(packer.make_can_msg("SPAS2", CAN.ECAN, {"BLINKER_CONTROL": blink}))
-  return ret
+  direction = 3 if CC.leftBlinker else 4 if CC.rightBlinker else 0
+  return [
+    packer.make_can_msg("SPAS1", CAN.ECAN, {}),
+    packer.make_can_msg("SPAS2", CAN.ECAN, {"BLINKER_CONTROL": direction}),
+  ]
 
 
 def create_fca_warning_light(packer, CP, CAN, frame):
@@ -385,7 +422,7 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
   nav_icon_available = bool(nav_active) or getattr(CS.out, "naviAvailable", False)
   hdp_active = cruise_enabled and nav_active
   enable_corner_radar = CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG
-  desire, lane_changing = _get_desire_and_lane_changing(md)
+  desire = md.meta.desire.raw if md is not None else 0
 
   # messages needed to car happy after disabling
   # the ADAS Driving ECU to do longitudinal control
@@ -577,8 +614,12 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
 
     if frame % 5 == 0 and CS.adrv_msg_1ea is not None:
       values = copy.copy(CS.adrv_msg_1ea)
-      values['LEFT_BLINK_HOLD'] = 1 if lane_changing == 3 else 0
-      values['RIGHT_BLINK_HOLD'] = 1 if lane_changing == 4 else 0
+      hold_desire = desire if lat_active and not CC.cruiseControl.cancel else 0
+      hold = CS.blinker_hold.update(md, hold_desire)
+      if CP.flags & HyundaiFlags.CANFD_SPAS_BLINKERS and hud.suppressBlinkerHold:
+        hold = 0
+      values['LEFT_BLINK_HOLD'] = int(hold == 3)
+      values['RIGHT_BLINK_HOLD'] = int(hold == 4)
 
       _make_ccnc_values(
         values, CS, lat_active, frame, hud,
@@ -681,15 +722,6 @@ def hyundai_crc8(data: bytes) -> int:
 
 def _clip_int(x, lo, hi):
   return lo if x < lo else hi if x > hi else int(x)
-
-def _get_desire_and_lane_changing(md):
-  desire, lane_changing = 0, 0
-  if md is not None:
-    desire = md.meta.desire.raw
-    ds = md.meta.desireState
-    for i in range(1, min(len(ds), 5)):
-      if ds[i] > 0.3: lane_changing = i
-  return desire, lane_changing
 
 def _apply_lane_desire(values, desire):
   if desire == 1:  # 좌회전

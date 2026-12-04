@@ -232,6 +232,7 @@ typedef bool (*fwd_hook)(int bus_num, int addr);      // returns true if the mes
 typedef struct {
   safety_hook_init init;
   rx_hook rx;
+  rx_hook rx_observe;  // receive optional frames without making them required RX checks
   tx_hook tx;
   fwd_hook fwd;
   get_checksum_t get_checksum;
@@ -277,6 +278,38 @@ typedef struct {
 
 #define HYUNDAI_CANFD_BUS0_BLOCK_COUNT 24
 #define HYUNDAI_CANFD_BUS2_BLOCK_COUNT 9
+
+typedef enum {
+  HYUNDAI_SPAS_IDLE,
+  HYUNDAI_SPAS_EXTENDED,
+  HYUNDAI_SPAS_EXTENDED_ACK,
+  HYUNDAI_SPAS_DISABLE,
+  HYUNDAI_SPAS_QUIET,
+  HYUNDAI_SPAS_ACTIVE,
+  HYUNDAI_SPAS_RESTORE,
+  HYUNDAI_SPAS_RESTORE_ENABLE,
+  HYUNDAI_SPAS_RESTORE_STOCK,
+} HyundaiSpasPhase;
+
+typedef struct {
+  HyundaiSpasPhase phase;
+  uint32_t phase_at;
+  uint32_t started_at;
+  uint32_t keepalive_at;
+  uint32_t stalk_at;
+  uint32_t rx_at[2];
+  uint32_t tx_at[2];
+  uint8_t rx_counter[2];
+  uint8_t rx_count[2];
+  uint8_t tx_counter[2];
+  uint8_t stock_direction;
+  uint8_t tx_direction;
+  uint8_t stalk_count;
+  uint8_t restore_attempts;
+  bool stalk_pressed;
+  bool restore_ack;
+  bool tx_seen[2];
+} HyundaiSpasState;
 
 typedef struct {
   // This can be set by the safety hooks
@@ -332,6 +365,7 @@ typedef struct {
   uint8_t hyundai_last_button_interaction;  // button messages since the user pressed an enable button
   uint32_t hyundai_canfd_bus0_timestamps[HYUNDAI_CANFD_BUS0_BLOCK_COUNT];
   uint32_t hyundai_canfd_bus2_timestamps[HYUNDAI_CANFD_BUS2_BLOCK_COUNT];
+  HyundaiSpasState hyundai_spas;
 
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
@@ -379,6 +413,7 @@ typedef struct {
   bool hyundai_canfd_alt_buttons;
   bool hyundai_canfd_lka_steer_msg_alt;
   bool hyundai_canfd_angle_steer_msg;
+  bool hyundai_canfd_spas;
 
   bool nissan_alt_eps;
 

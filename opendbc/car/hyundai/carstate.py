@@ -5,7 +5,8 @@ import math
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.hyundai.hyundaicanfd import CanBus, LaneLineVisibility, LaneLineWarning
+from opendbc.car.hyundai.canfd_signals import BLINKER_MESSAGES, BlinkerStalk, blinker_lamps
+from opendbc.car.hyundai.hyundaicanfd import BlinkerHold, CanBus, LaneLineVisibility, LaneLineWarning
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams, HyundaiExFlags
 from opendbc.car.interfaces import CarStateBase
 
@@ -91,6 +92,8 @@ class CarState(CarStateBase):
     self.right_lane_line_warning = LaneLineWarning()
     self.left_lane_line_visibility = LaneLineVisibility()
     self.right_lane_line_visibility = LaneLineVisibility()
+    self.blinker_stalk = BlinkerStalk()
+    self.blinker_hold = BlinkerHold()
     self.adrv_msg_200 = None
     self.adrv_msg_1ea = None
     self.adrv_msg_160 = None
@@ -396,9 +399,7 @@ class CarState(CarStateBase):
     ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > self.params.STEER_THRESHOLD, 5)
     ret.steerFaultTemporary = cp.vl["MDPS"]["LKA_ToiFailStat"] or cp.vl["MDPS"]["ADAS_AciFault_Lv2"] != 0
 
-    left_blinker_sig = cp.vl["BLINKERS"]["LEFT_LAMP"] or cp.vl["BLINKERS"]["LEFT_LAMP_ALT"]
-    right_blinker_sig = cp.vl["BLINKERS"]["RIGHT_LAMP"] or cp.vl["BLINKERS"]["RIGHT_LAMP_ALT"]
-    ret.leftBlinker, ret.rightBlinker = self.update_blinker_from_lamp(50, left_blinker_sig, right_blinker_sig)
+    self._update_canfd_blinkers(cp, ret)
 
     if self.CP.enableBsm:
       cp_bsm_info = cp_cam if (
@@ -616,6 +617,12 @@ class CarState(CarStateBase):
       return -1
     return color * 10 + int(lane_info[f"{side}_LANE_TYPE"])
 
+  def _update_canfd_blinkers(self, cp, ret):
+    left_lamp, right_lamp = blinker_lamps(cp)
+    ret.leftBlinker, ret.rightBlinker = self.update_blinker_from_lamp(50, left_lamp, right_lamp)
+    ret.blinkerLamp = int(left_lamp) | (int(right_lamp) << 1)
+    ret.leftBlinkerStalkCount, ret.rightBlinkerStalkCount, ret.blinkerLever = self.blinker_stalk.update(cp)
+
   def get_can_parsers_canfd(self, CP):
     alt_msgs = []
     if CP.carFingerprint == CAR.KIA_PV5:
@@ -630,8 +637,14 @@ class CarState(CarStateBase):
         ("CRUISE_BUTTONS", 1)
       ]
 
+    # 0x3C1 on ACAN can be an unrelated 24-byte frame. Accept only each
+    # indicator message's DBC length on ECAN and keep all three optional.
+    msgs += [(name, math.nan) for name in BLINKER_MESSAGES]
+    pt = CANParser(DBC[CP.carFingerprint][Bus.pt], msgs, CanBus(CP).ECAN)
+    for name in BLINKER_MESSAGES:
+      pt.message_states[pt.dbc.name_to_msg[name].address].strict_size = True
     return {
-      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], msgs, CanBus(CP).ECAN),
+      Bus.pt: pt,
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus(CP).CAM),
       Bus.alt: CANParser(DBC[CP.carFingerprint][Bus.pt], alt_msgs, CanBus(CP).ACAN),
     }

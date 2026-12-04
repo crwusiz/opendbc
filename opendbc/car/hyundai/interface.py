@@ -1,5 +1,6 @@
 from opendbc.car import Bus, get_safety_config, structs, uds
 from opendbc.car.hyundai.hyundaicanfd import CanBus
+from opendbc.car.hyundai.spas import compatible as spas_compatible
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, HyundaiExFlags, HyundaiSafetyFlags
 from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR
 from opendbc.car.interfaces import CarInterfaceBase
@@ -125,6 +126,12 @@ class CarInterface(CarInterfaceBase):
       if ret.flags & HyundaiFlags.CANFD_ANGLE_STEER_MSG:
         ret.steerControlType = structs.CarParams.SteerControlType.angle
         ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_ANGLE_STEER_MSG.value
+
+      panda_ecan = 1 if lka_steering and not ret.flags & HyundaiFlags.CANFD_CAMERA_SCC else 0
+      if (not docs and not ret.flags & HyundaiFlags.CANFD_ENABLE_BLINKERS and CAN.ECAN % 4 == panda_ecan and
+          Params().get_bool("CanfdBlinkerControl") and spas_compatible(fingerprint, CAN.ECAN)):
+        ret.flags |= HyundaiFlags.CANFD_SPAS_BLINKERS.value
+        ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_SPAS_BLINKERS.value
 
     else:
       # Shared configuration for non CAN-FD cars

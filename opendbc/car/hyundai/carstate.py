@@ -518,7 +518,7 @@ class CarState(CarStateBase):
           ret.rightLaneLine = self._get_lane_line_info(lane_info, "RIGHT")
 
       if self.has_navi_msg_4a3 and not self.navi_state.wrapped:
-        navi_msg_4a3 = cp.vl["Hud_Navi_ISLW_PE"]
+        navi_msg_4a3 = cp.vl[NAVI.HDA_MSG]
         navi_info = navi_msg_4a3
         speedLimit = navi_msg_4a3["SpeedLimit"]
         if not self.is_metric:

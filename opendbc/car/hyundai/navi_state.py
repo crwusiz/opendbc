@@ -6,6 +6,7 @@ from opendbc.car.common.conversions import Conversions as CV, UnitConverter
 
 
 NAVI = SimpleNamespace(
+  HDA_MSG="Hud_Navi_ISLW_PE",
   POSITION_MSG="Hud_Navi_V2_POS_PE",
   SEGMENT_MSG="Hud_Navi_V2_SEG_E",
   PROFILE_SHORT_MSG="Hud_Navi_V2_PROSHORT_E_00",
@@ -15,7 +16,7 @@ NAVI = SimpleNamespace(
   STATUS_MSG="CANFD_NAVI_STATUS_380",
   STATUS_TIMEOUT_NS=1_000_000_000,
   CAMERA_MATCH_MARGIN=40.0,
-  SPEED_CAMERA_PARAM_UPDATE_FRAMES=round(1.0 / DT_CTRL),
+  CAMERA_DISTANCE_PER_KPH=6.0,
   MAX_EVENT_DISTANCE=2500.0,
   PASSED_EVENT_DISTANCE=30.0,
   MAX_EVENTS=32,
@@ -39,7 +40,6 @@ NAVI = SimpleNamespace(
 
 class NaviState:
   def __init__(self, params=None, *, wrapped=False):
-    self.params = params
     self.wrapped = wrapped
     self.profile_message = NAVI.WRAPPED_PROFILE_MSG if wrapped else NAVI.PROFILE_MSG
     self.status = None
@@ -53,14 +53,13 @@ class NaviState:
     self.total_distance = 0.0
     self.speed_limit_distance = 0.0
 
-    self.speed_camera_distance_time = 6.0
+    self.speed_camera_distance_time = NAVI.CAMERA_DISTANCE_PER_KPH
     self.can_control = True
     self.school_zone_control = True
-    self.curve_speed_factor = 1.0
-    self.curve_lower_limit = 30.0
-    self.curve_decel_rate = 1.2
-    self.curve_control_end = 3.0
-    self.speed_camera_params_counter = 0
+    self.curve_speed_factor = min(2.0, max(0.5, NAVI.CURVE_SPEED_FACTOR * 0.01))
+    self.curve_lower_limit = max(5.0, NAVI.CURVE_LOWER_LIMIT)
+    self.curve_decel_rate = 1.2 if params is None else max(0.01, NAVI.CURVE_DECEL_RATE * 0.01)
+    self.curve_control_end = max(0.0, NAVI.CURVE_CONTROL_END)
     self.events = []
     self.curves = []
     self.segment_timestamp = 0
@@ -84,34 +83,6 @@ class NaviState:
     self.profile_short = None
     self.profile = None
 
-    self._read_control_params()
-
-  @staticmethod
-  def _speed_camera_distance_time(raw_value):
-    return min(200, max(10, raw_value)) / 10.0
-
-  def _read_control_params(self):
-    if self.params is None:
-      return
-
-    self.curve_speed_factor = min(2.0, max(0.5, NAVI.CURVE_SPEED_FACTOR * 0.01))
-    self.curve_lower_limit = max(5.0, NAVI.CURVE_LOWER_LIMIT)
-    self.curve_decel_rate = max(0.01, NAVI.CURVE_DECEL_RATE * 0.01)
-    self.curve_control_end = max(0.0, NAVI.CURVE_CONTROL_END)
-
-  def _update_speed_camera_params(self):
-    self.speed_camera_params_counter += 1
-    if self.speed_camera_params_counter < NAVI.SPEED_CAMERA_PARAM_UPDATE_FRAMES:
-      return False
-
-    self.speed_camera_params_counter = 0
-    self._read_control_params()
-    distance_time_tenths = 60
-    distance_time = self._speed_camera_distance_time(distance_time_tenths)
-    changed = distance_time != self.speed_camera_distance_time
-    self.speed_camera_distance_time = distance_time
-    return changed
-
   def _clear_events(self):
     self.events = []
     self.camera_target = None
@@ -131,6 +102,10 @@ class NaviState:
   @staticmethod
   def _message_timestamp(cp, name):
     return max(cp.ts_nanos.get(name, {}).values(), default=0)
+
+  @staticmethod
+  def _timestamp_recent(timestamp, now, timeout_ns):
+    return timestamp > 0 and 0 <= now - timestamp <= timeout_ns
 
   @staticmethod
   def _decode_segment(values):
@@ -252,8 +227,10 @@ class NaviState:
 
     # Release each curvature spot as soon as its apex is passed. The following
     # lower-curvature spots then raise the target speed before the curve exit.
-    self.curves = [curve for curve in self.curves if curve["target"] >= self.total_distance]
-    candidates = []
+    if self.curves and self.curves[0]["target"] < self.total_distance:
+      self.curves = [curve for curve in self.curves if curve["target"] >= self.total_distance]
+    best_curve = None
+    best_speed_squared = math.inf
     for curve in self.curves:
       if curve["speed"] >= 250:
         continue
@@ -261,14 +238,15 @@ class NaviState:
       target_speed = max(self.curve_lower_limit, curve["speed"] * self.curve_speed_factor)
       safe_speed = UnitConverter.kph_to_ms(target_speed)
       decel_distance = max(0.0, distance - safe_speed * self.curve_control_end)
-      preview_speed = UnitConverter.ms_to_kph(math.sqrt(safe_speed ** 2 + 2 * self.curve_decel_rate * decel_distance))
-      candidates.append((preview_speed, distance, curve))
+      preview_speed_squared = safe_speed ** 2 + 2 * self.curve_decel_rate * decel_distance
+      if preview_speed_squared < best_speed_squared:
+        best_speed_squared = preview_speed_squared
+        best_curve = curve
 
-    if candidates:
-      _, distance, curve = min(candidates, key=lambda item: item[0])
-      ret.naviCurveDistance = distance
-      ret.naviCurveSpeed = curve["speed"]
-      ret.naviCurveCurvature = curve["curvature"]
+    if best_curve is not None:
+      ret.naviCurveDistance = best_curve["target"] - self.total_distance
+      ret.naviCurveSpeed = best_curve["speed"]
+      ret.naviCurveCurvature = best_curve["curvature"]
 
   @staticmethod
   def _classify_profile(profile):
@@ -301,11 +279,11 @@ class NaviState:
     for event in self.events:
       if event["type"] == event_type and event["speed"] == speed and event["kind"] == kind and abs(event["target"] - target) < 20:
         event["target"] = target
-        return
-
-    self.events.append({"type": event_type, "speed": speed, "kind": kind, "target": target})
+        break
+    else:
+      self.events.append({"type": event_type, "speed": speed, "kind": kind, "target": target})
     self.events.sort(key=lambda item: item["target"])
-    self.events = self.events[:NAVI.MAX_EVENTS]
+    del self.events[NAVI.MAX_EVENTS:]
 
   def _update_events(self, cp, ret, speed_limit_cam):
     ret.speedBumpDistance = 0.0
@@ -313,9 +291,9 @@ class NaviState:
     ret.naviActive = False
     ret.naviSectionActive = False
     ret.naviSpeed = 0.0
-    if self.wrapped:
-      speed_limit_cam = self._update_wrapped_status(cp, ret)
     profile_timestamp = self._message_timestamp(cp, self.profile_message)
+    if self.wrapped:
+      speed_limit_cam = self._update_wrapped_status(cp, ret, profile_timestamp)
     self.available = self.available or profile_timestamp > 0 or self.speed_zone_active
     ret.naviAvailable = self.available
     self.camera_target = None
@@ -326,8 +304,8 @@ class NaviState:
     # sparse future spot data and must not be used alone to hold this state.
     position_timestamp = self._message_timestamp(cp, NAVI.POSITION_MSG)
     position_seen = position_timestamp > 0
-    position_age = int(getattr(cp, "_last_update_nanos", position_timestamp)) - position_timestamp
-    position_recent = position_seen and 0 <= position_age <= NAVI.POSITION_TIMEOUT_NS
+    position_recent = self._timestamp_recent(position_timestamp, getattr(cp, "_last_update_nanos", position_timestamp),
+                                             NAVI.POSITION_TIMEOUT_NS)
     range_avg_speed = (int(self.position.get("RangeAvgSpeed", 0))
                        if position_recent and self.position is not None else 0)
     range_section_active = 0 < range_avg_speed < 511
@@ -394,15 +372,21 @@ class NaviState:
         self.speed_zone_active = True
         self.speed_zone_speed = ret.speedLimit
 
-    self.events = [event for event in self.events
-                   if event["target"] >= self.total_distance - NAVI.PASSED_EVENT_DISTANCE and
-                   (not on_controlled_access_road or
-                    (event["type"] != "bump" and not (event["type"] == "camera" and event["speed"] == 30)))]
-    upcoming = [event for event in self.events if event["target"] > self.total_distance]
-
-    bumps = [event for event in upcoming if event["type"] == "bump"]
-    if bumps:
-      ret.speedBumpDistance = bumps[0]["target"] - self.total_distance
+    bump = None
+    cameras = []
+    if self.events:
+      self.events = [event for event in self.events
+                     if event["target"] >= self.total_distance - NAVI.PASSED_EVENT_DISTANCE and
+                     (not on_controlled_access_road or
+                      (event["type"] != "bump" and not (event["type"] == "camera" and event["speed"] == 30)))]
+      for event in self.events:
+        if event["target"] > self.total_distance:
+          if event["type"] == "camera":
+            cameras.append(event)
+          elif event["type"] == "bump" and bump is None:
+            bump = event
+      if bump is not None:
+        ret.speedBumpDistance = bump["target"] - self.total_distance
 
     if self.speed_zone_active and not self.wrapped and (not position_seen and not speed_limit_cam):
       self._clear_speed_zone()
@@ -427,7 +411,6 @@ class NaviState:
       ret.naviSectionActive = True
       ret.naviSpeed = self.speed_zone_speed
 
-    cameras = [event for event in upcoming if event["type"] == "camera"]
     if self.wrapped:
       if self.camera_status_event not in cameras:
         self.camera_status_event = None
@@ -435,32 +418,32 @@ class NaviState:
         self.camera_status_event = next((event for event in cameras
                                          if event["speed"] == self.camera_status_speed and
                                          event["target"] <= self.camera_status_target + NAVI.CAMERA_MATCH_MARGIN), None)
-      cameras = [self.camera_status_event] if self.camera_status_event is not None else []
+      camera = self.camera_status_event
       if speed_limit_cam and self.can_control:
         ret.naviActive = True
         if ret.naviSpeed <= 0:
           ret.naviSpeed = self.camera_status_speed
-    if cameras:
-      camera = cameras[0]
+    else:
+      camera = cameras[0] if cameras else None
+    if camera is not None:
       self.camera_target = camera["target"]
       ret.speedLimit = camera["speed"]
       ret.naviActive = True
       if ret.naviSpeed <= 0:
         ret.naviSpeed = camera["speed"]
 
-    if bumps:
+    if bump is not None:
       ret.naviActive = True
 
-    return bool(cameras) or (self.wrapped and speed_limit_cam)
+    return camera is not None or (self.wrapped and speed_limit_cam)
 
   def _wrapped_message_fresh(self, cp, parser, name):
     if parser is None:
       return False
     timestamp = self._message_timestamp(parser, name)
-    age = cp._last_update_nanos - timestamp
-    return timestamp > 0 and 0 <= age <= NAVI.STATUS_TIMEOUT_NS and not parser.bus_timeout
+    return self._timestamp_recent(timestamp, cp._last_update_nanos, NAVI.STATUS_TIMEOUT_NS) and not parser.bus_timeout
 
-  def _update_wrapped_status(self, cp, ret):
+  def _update_wrapped_status(self, cp, ret, profile_timestamp):
     fresh = (self._wrapped_message_fresh(cp, cp, NAVI.WRAPPED_HDA_MSG) and
              self._wrapped_message_fresh(cp, self.cp_alt, NAVI.STATUS_MSG) and
              self.hda_info is not None and self.status is not None)
@@ -481,9 +464,10 @@ class NaviState:
       self.camera_status_event = None
       self.camera_status_target = None
       self.camera_status_speed = 0.0
-      profile_event = self._classify_profile(self._decode_profile(self.profile)) if self.profile is not None else None
-      if profile_event is not None and profile_event[0] == "camera":
-        self.profile_timestamp = max(self.profile_timestamp, self._message_timestamp(cp, self.profile_message))
+      if self.profile is not None and profile_timestamp > self.profile_timestamp:
+        profile_event = self._classify_profile(self._decode_profile(self.profile))
+        if profile_event is not None and profile_event[0] == "camera":
+          self.profile_timestamp = profile_timestamp
     if not map_warning or speed != self.completed_camera_speed:
       self.completed_camera_speed = 0.0
     warning = map_warning and self.completed_camera_speed == 0
@@ -510,8 +494,6 @@ class NaviState:
     return warning
 
   def update_speed_limit(self, ret, speed_limit_cam, distance_time_changed=None):
-    if distance_time_changed is None:
-      distance_time_changed = self._update_speed_camera_params()
     if self._is_controlled_access_road() and ret.speedLimit == 30:
       speed_limit_cam = False
     self.total_distance += ret.vEgo * DT_CTRL
@@ -529,6 +511,13 @@ class NaviState:
 
   def update(self, cp, ret, speed_limit_cam, position, segment, profile, profile_short=None, hda_info=None,
              cp_alt=None, status=None, is_metric=True):
+    if not self.wrapped and hda_info is not None:
+      # The parser retains 0x4A3 after the head unit stops sending it.
+      timestamp = self._message_timestamp(cp, NAVI.HDA_MSG)
+      if not self._timestamp_recent(timestamp, cp._last_update_nanos, NAVI.STATUS_TIMEOUT_NS):
+        hda_info = None
+        speed_limit_cam = False
+        ret.speedLimit = 0.0
     self.hda_info = hda_info
     self.position = position
     self.segment = segment
@@ -538,7 +527,6 @@ class NaviState:
     self.status = status
     self.is_metric = is_metric
 
-    distance_time_changed = self._update_speed_camera_params()
     speed_limit_cam = self._update_events(cp, ret, speed_limit_cam) or speed_limit_cam
-    self.update_speed_limit(ret, speed_limit_cam, distance_time_changed)
+    self.update_speed_limit(ret, speed_limit_cam)
     return speed_limit_cam

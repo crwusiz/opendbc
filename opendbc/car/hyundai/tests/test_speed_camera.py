@@ -4,28 +4,6 @@ from types import SimpleNamespace
 from opendbc.car.hyundai.navi_state import NAVI, NaviState
 
 
-class FakeParams:
-  def __init__(self, values=None):
-    self.values = {
-      "VehicleNaviCanControl": False,
-      "VehicleNaviSchoolZoneControl": False,
-      "VehicleNaviCurveControl": False,
-      "VehicleNaviCurveMppControl": False,
-      "VehicleNaviCurveSpeedFactor": 100,
-      "VehicleNaviCurveCtrlEnd": 3,
-      "VehicleSpeedCameraDistanceTime": 60,
-      "AutoCurveSpeedLowerLimit": 30,
-      "AutoNaviSpeedDecelRate": 120,
-    }
-    self.values.update(values or {})
-
-  def get_bool(self, key):
-    return bool(self.values[key])
-
-  def get_int(self, key):
-    return int(self.values[key])
-
-
 def _navi_state():
   state = NaviState()
   state.school_zone_control = False
@@ -37,25 +15,32 @@ def _ret(speed_limit=100.0):
   return SimpleNamespace(speedLimit=speed_limit)
 
 
-def test_navi_controls_follow_params():
-  params = FakeParams({
-    "VehicleNaviCanControl": True,
-    "VehicleNaviSchoolZoneControl": True,
-    "VehicleNaviCurveControl": True,
-    "VehicleNaviCurveSpeedFactor": 120,
-    "VehicleNaviCurveCtrlEnd": 4,
-    "VehicleSpeedCameraDistanceTime": 75,
-  })
-  state = NaviState(params)
+def test_curve_tuning_defaults():
+  state = NaviState(params=object())
+  assert state.curve_decel_rate == 2.0
+  assert NaviState().curve_decel_rate == 1.2
+  assert state.curve_speed_factor == 1.0
+  assert state.curve_control_end == 3.0
 
-  assert state.can_control
-  assert state.school_zone_control
-  assert state.curve_speed_factor == 1.2
-  assert state.curve_control_end == 4.0
 
-  state.speed_camera_params_counter = NAVI.SPEED_CAMERA_PARAM_UPDATE_FRAMES - 1
-  assert state._update_speed_camera_params()
-  assert state.speed_camera_distance_time == 7.5
+def test_camera_warning_distance_counts_down_from_its_initial_target():
+  state = NaviState()
+  ret = SimpleNamespace(vEgo=10.0, speedLimit=50.0)
+  state.update_speed_limit(ret, True)
+  assert ret.speedLimitDistance == 300.0
+  for _ in range(100):
+    state.update_speed_limit(ret, True)
+  assert math.isclose(ret.speedLimitDistance, 290.0)
+
+
+def test_corrected_camera_offset_reorders_upcoming_cameras():
+  state = NaviState()
+  state._add_event("camera", 60, 0, 100)
+  state._add_event("camera", 40, 0, 110)
+  state._add_event("camera", 60, 0, 118)
+  ret = _ret()
+  assert state._update_events(SimpleNamespace(ts_nanos={}), ret, False)
+  assert (state.camera_target, ret.speedLimit, ret.naviSpeed) == (110, 40, 40)
 
 
 def test_navi_range_average_holds_section_until_zero():

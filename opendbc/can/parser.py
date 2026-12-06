@@ -216,16 +216,14 @@ class CANParser:
         invalid_messages.add(state.address)
         state.rate_limited_log(self._last_update_nanos, "not valid (timeout or missing)")
 
-      now = datetime.now()
-      time_buffer = now.strftime("%Y-%m-%d %H:%M:%S")
-
-      elapsed_seconds = (now - self.start_time).total_seconds()
-
       missing = len(state.timestamps) == 0
       timed_out = (not missing and 0 < state.timeout_threshold < (self._last_update_nanos - state.timestamps[-1]))
 
       if (state.timeout_threshold > 0 and (missing or timed_out) and
-        not bus_timeout and self.error_print_count < 100 and elapsed_seconds >= 5):
+        not bus_timeout and self.error_print_count < 100):
+        now = datetime.now()
+        if (now - self.start_time).total_seconds() < 5:
+          continue
 
         status = "NOT SEEN" if missing else "TIMED OUT"
         log_file = "/data/log/can_missing.log" if missing else "/data/log/can_timeout.log"
@@ -233,7 +231,7 @@ class CANParser:
         print(f"0x{state.address:X} '{state.name}' {status}")
 
         try:
-          log_content = f"{time_buffer}\n0x{state.address:X} ({state.address}) '{state.name}'"
+          log_content = f"{now:%Y-%m-%d %H:%M:%S}\n0x{state.address:X} ({state.address}) '{state.name}'"
           with open(log_file, 'w') as f:
             f.write(log_content)
         except Exception as e:

@@ -125,6 +125,31 @@ def test_navigation_on_another_bus_does_not_update_registered_parser(monkeypatch
   assert NaviState._message_timestamp(cp, NAVI.PROFILE_MSG) == 0
 
 
+def test_stale_hda_warning_releases_fallback_and_allows_profile_bump():
+  cp = CANParser('hyundai_canfd_generated', [(NAVI.HDA_MSG, math.nan), (NAVI.PROFILE_MSG, math.nan)], 0)
+  packer = CANPacker('hyundai_canfd_generated')
+  hda = packer.make_can_msg(NAVI.HDA_MSG, 0, {'SpeedLimit': 50, 'MapSource': 2, 'LinkClass': 1})
+  bump = packer.make_can_msg(NAVI.PROFILE_MSG, 0, {'PROFILE_TYPE': 16, 'OFFSET': 180, 'VALUE': 6})
+  state = NaviState()
+
+  def step(timestamp, frames):
+    cp.update([(timestamp, frames)])
+    info = cp.vl[NAVI.HDA_MSG]
+    ret = structs.CarState(speedLimit=info['SpeedLimit'])
+    warning = state.update(cp, ret, info['MapSource'] == 2, None, None, cp.vl[NAVI.PROFILE_MSG], hda_info=info)
+    return warning, ret
+
+  start = 1_000_000_000
+  assert step(start, [hda])[0]
+  assert step(start + NAVI.STATUS_TIMEOUT_NS, [])[0]
+  warning, ret = step(start + NAVI.STATUS_TIMEOUT_NS + 1, [bump])
+  assert not warning and ret.speedLimit == ret.speedLimitDistance == 0
+  assert ret.naviActive and ret.speedBumpDistance == 180
+  warning, ret = step(start + 2 * NAVI.STATUS_TIMEOUT_NS, [hda])
+  assert warning and ret.speedLimit == 50 and ret.speedLimitDistance == 300
+  assert ret.speedBumpDistance == 0
+
+
 @pytest.mark.parametrize('frame,expected', [(10, '0000808a32300100'), (20, '0000808a32300100'),
                                           (30, '0000808a32300100'), (40, 'ffffffffffffffff'),
                                           (50, 'ffffffffffffffff'), (60, 'ffffffffffffffff')])
@@ -158,6 +183,7 @@ def test_pv5_logged_wrapped_profiles_decode(monkeypatch, payload, value, offset)
 def test_pv5_section_latches_pulses_and_releases_after_missing_status(monkeypatch):
   parsers = _parsers(monkeypatch, CAR.KIA_PV5)
   state = NaviState(wrapped=True)
+
   def step(t, status):
     return _step(state, parsers, timestamp=int(t * 1e9), frames=[(0x364, HDA_80)],
                  alt_frames=[] if status is None else [(0x380, status)])[1]

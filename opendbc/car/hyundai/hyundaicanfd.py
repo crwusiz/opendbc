@@ -2,7 +2,7 @@ import numpy as np
 from math import isfinite
 from opendbc.car import CanBusBase, DT_CTRL
 from opendbc.car.crc import CRC16_XMODEM
-from opendbc.car.hyundai.values import HyundaiFlags, HyundaiExFlags
+from opendbc.car.hyundai.values import Buttons, HyundaiFlags, HyundaiExFlags
 from opendbc.car.hyundai.navi_state import NAVI
 
 import copy
@@ -433,7 +433,10 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
     if CS.lfahda_cluster_info is not None:
       HDA_CntrlModSta = CS.lfahda_cluster_info["HDA_CntrlModSta"]
 
-    if frame % 2 == 0 and CS.cruise_buttons_msg is not None:
+    # Panda rejects neutral 0x1cf copies even with LDA/main set. The stock
+    # frame is already forwarded; don't submit a rejected copy at 50 Hz.
+    if (frame % 2 == 0 and CS.cruise_buttons_msg is not None and
+        (CS.cruise_btns_msg_canfd != "CRUISE_BUTTONS" or CS.cruise_buttons_msg.get("CRUISE_BUTTONS", Buttons.NONE) != Buttons.NONE)):
       values = copy.copy(CS.cruise_buttons_msg)
       if CS.lfahda_cluster_info is not None and CS.lfahda_cluster_info["HDA_LFA_SymSta"] == 0 and 0 < frame % 200 < 12:
         values["LDA_BTN"] = 1

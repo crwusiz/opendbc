@@ -75,6 +75,33 @@ def test_stalk_alias_and_wrong_payload_size_are_ignored(blinkers):
   assert blinkers.parser.can_valid
 
 
+@pytest.mark.parametrize("name,button,expected", [
+  ("CRUISE_BUTTONS", 0, False), ("CRUISE_BUTTONS", 1, True), ("CRUISE_BUTTONS", 2, True),
+  ("CRUISE_BUTTONS", 4, True), ("CRUISE_BUTTONS_ALT", 0, True),
+])
+def test_adrv_omits_only_neutral_standard_button_copies(monkeypatch, name, button, expected):
+  monkeypatch.setattr(hyundaicanfd.SpeedLimiter, "instance",
+                      lambda: SimpleNamespace(recv=lambda: None, get_active=lambda: False))
+  packer = CANPacker("hyundai_canfd_generated")
+  definition = packer.dbc.name_to_msg[name]
+  stock = dict.fromkeys(definition.sigs, 0)
+  stock["CRUISE_BUTTONS"] = button
+  state = SimpleNamespace(out=structs.CarState(), MainMode_ACC=False, cruise_btns_msg_canfd=name, cruise_buttons_msg=stock,
+                          lfahda_cluster_info={"HDA_CntrlModSta": 0, "HDA_LFA_SymSta": 0},
+                          adrv_msg_1ea=None, adrv_msg_160=None, ccnc_msg_161=None, ccnc_msg_162=None)
+  cp = structs.CarParams(flags=int(HyundaiFlags.CANFD_CAMERA_SCC))
+  control = structs.CarControl(enabled=True)
+  messages = hyundaicanfd.create_adrv_messages(packer, cp, control, state, None, SimpleNamespace(ECAN=0, CAM=2),
+                                               2, 80, control.hudControl)
+  assert len(messages) == int(expected)
+  if expected:
+    [(address, data, bus)] = messages
+    assert (address, bus) == (definition.address, 2)
+    assert definition.sigs["CRUISE_BUTTONS"].get_raw_value(data) == button
+    assert definition.sigs["LDA_BTN"].get_raw_value(data) == 1
+  assert stock["LDA_BTN"] == 0
+
+
 def test_adrv_keeps_signal_until_crossing_and_releases_on_cancel(monkeypatch):
   monkeypatch.setattr(hyundaicanfd.SpeedLimiter, "instance",
                       lambda: SimpleNamespace(recv=lambda: None, get_active=lambda: False))

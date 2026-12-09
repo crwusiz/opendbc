@@ -331,14 +331,14 @@ def test_model_availability_and_cluster_colors_follow_warning_and_detection_time
   assert step(450) == 8
 
 
-@pytest.mark.parametrize('message,probability_signal', [('CAM_0x362', 'LANE_PROB'), ('CAM_0x2a4', 'LANE_LINE_PROB')])
+@pytest.mark.parametrize('message', ['CAM_0x362', 'CAM_0x2a4'])
 @pytest.mark.parametrize('probability,color,lane_type,expected', [(31, 1, 0, 10), (31, 3, 5, 35),
                                                                (0, 1, 0, -1), (31, 0, 0, -1)])
-def test_camera_lane_decoding_preserves_detection_and_type(message, probability_signal, probability, color, lane_type, expected):
+def test_camera_lane_decoding_preserves_detection_and_type(message, probability, color, lane_type, expected):
   packer = CANPacker('hyundai_canfd_generated')
   parser = CANParser('hyundai_canfd_generated', [(message, math.nan)], 0)
-  values = {f'LEFT_{probability_signal}': probability, 'LEFT_LANE_COLOR': color, 'LEFT_LANE_TYPE': lane_type,
-            f'RIGHT_{probability_signal}': 0, 'RIGHT_LANE_COLOR': 1, 'RIGHT_LANE_TYPE': 1}
+  values = {'LEFT_LANE_PROB': probability, 'LEFT_LANE_COLOR': color, 'LEFT_LANE_TYPE': lane_type,
+            'RIGHT_LANE_PROB': 0, 'RIGHT_LANE_COLOR': 1, 'RIGHT_LANE_TYPE': 1}
   frame = packer.make_can_msg(message, 0, values)
   assert parser.update([(1_000_000_000, [frame])])
   assert CarState._get_lane_line_info(parser.vl[message], 'LEFT') == expected

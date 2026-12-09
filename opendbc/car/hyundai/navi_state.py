@@ -306,7 +306,7 @@ class NaviState:
     position_seen = position_timestamp > 0
     position_recent = self._timestamp_recent(position_timestamp, getattr(cp, "_last_update_nanos", position_timestamp),
                                              NAVI.POSITION_TIMEOUT_NS)
-    range_avg_speed = (int(self.position.get("RangeAvgSpeed", 0))
+    range_avg_speed = (int(self.position.get("RANGE_AVG_SPEED", self.position.get("RangeAvgSpeed", 0)))
                        if position_recent and self.position is not None else 0)
     range_section_active = 0 < range_avg_speed < 511
 

@@ -5,7 +5,7 @@ import math
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.hyundai.canfd_signals import BLINKER_MESSAGES, BlinkerStalk, blinker_lamps
+from opendbc.car.hyundai.canfd_signals import BLINKER_MESSAGES, BlinkerStalk, blinker_lamps, fresh_values
 from opendbc.car.hyundai.hyundaicanfd import BlinkerHold, CanBus, LaneLineVisibility, LaneLineWarning
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams, HyundaiExFlags
 from opendbc.car.interfaces import CarStateBase
@@ -20,6 +20,7 @@ ButtonType = structs.CarState.ButtonEvent.Type
 PREV_BUTTON_SAMPLES = 8
 CLUSTER_SAMPLE_RATE = 20  # frames
 STANDSTILL_THRESHOLD = 12 * 0.03125
+CCNC_ICON_MAX_AGE_NS = 500_000_000  # ten missing 20 Hz camera frames
 
 # Cancel button can sometimes be ACC pause/resume button, main button can also enable on some cars
 ENABLE_BUTTONS = (Buttons.RES_ACCEL, Buttons.SET_DECEL, Buttons.CANCEL)
@@ -464,6 +465,8 @@ class CarState(CarStateBase):
       self.adrv_msg_1ea = cp_cam.vl["ADRV_0x1ea"] if self.has_adrv_msg_1ea else None
 
       if self.ccnc_msg_162 is not None:
+        if self.ccnc_msg_162["HDP_ICON"] and fresh_values(cp_cam, "CCNC_0x162", "HDP_ICON", CCNC_ICON_MAX_AGE_NS) is None:
+          self.ccnc_msg_162 = self.ccnc_msg_162 | {"HDP_ICON": 0}
         self.ff_distance = self.ccnc_msg_162["FF_DETECT_DISTANCE"]
         ret.leftLongDist = self.lf_distance = self.ccnc_msg_162["LF_DETECT_DISTANCE"]
         ret.rightLongDist = self.rf_distance = self.ccnc_msg_162["RF_DETECT_DISTANCE"]
@@ -609,8 +612,7 @@ class CarState(CarStateBase):
 
   @staticmethod
   def _get_lane_line_info(lane_info, side):
-    # 0x362 and 0x2a4 use different probability names. Preserve explicit absence
-    # as -1 so a missing line is distinct from a detected dashed line (type 0).
+    # Older layouts use LANE_LINE_PROB. Return -1 for a missing line so type 0 can represent a detected dashed line.
     probability = lane_info.get(f"{side}_LANE_PROB", lane_info.get(f"{side}_LANE_LINE_PROB", 0))
     color = int(lane_info[f"{side}_LANE_COLOR"])
     if probability <= 0 or color not in (1, 2, 3):

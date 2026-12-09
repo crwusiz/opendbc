@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from opendbc import DBC_PATH, get_generated_dbcs
+from opendbc.can import CANPacker
 from opendbc.car import Bus, structs
 from opendbc.car.hyundai import carstate
 from opendbc.car.hyundai.values import CAR, HyundaiExFlags, HyundaiFlags
@@ -26,6 +27,32 @@ def test_generated_canfd_message_ids_and_names_are_unique():
   assert messages
   assert len({int(fields[1]) for fields in messages}) == len(messages)
   assert len({fields[2].rstrip(":") for fields in messages}) == len(messages)
+
+
+def test_ccnc_hdp_icon_expires_until_another_valid_camera_frame(monkeypatch):
+  car = CAR.KIA_EV6
+  cp = structs.CarParams(carFingerprint=str(car), flags=int(car.config.flags), exFlags=int(HyundaiExFlags.CCNC), safetyConfigs=[{}])
+  monkeypatch.setattr(carstate, "Params", lambda: {"FingerPrints": "{0: {}, 1: {}, 2: {354: 32}}"})
+  state = carstate.CarState(cp)
+  parsers = state.get_can_parsers(cp)
+  cam = parsers[Bus.cam]
+  packer = CANPacker(cam.dbc_name)
+
+  def step(stamp, frames):
+    cam.update([(stamp, frames)])
+    state.update(parsers)
+    return state.ccnc_msg_162["HDP_ICON"]
+
+  start = 1_000_000_000
+  assert step(start - 1, []) == 0
+  frame = packer.make_can_msg("CCNC_0x162", cam.bus, {"HDP_ICON": 1, "SPEEDLIMIT": 80})
+  assert step(start, [frame]) == 1
+  assert step(start + carstate.CCNC_ICON_MAX_AGE_NS, []) == 1
+  assert step(start + carstate.CCNC_ICON_MAX_AGE_NS + 1, []) == 0
+  assert cam.vl["CCNC_0x162"]["HDP_ICON"] == 1
+  assert state.ccnc_msg_162["SPEEDLIMIT"] == 80
+  frame = packer.make_can_msg("CCNC_0x162", cam.bus, {"HDP_ICON": 1})
+  assert step(start + 1_000_000_000, [frame]) == 1
 
 
 @pytest.mark.parametrize("camera_hda2", [False, True])

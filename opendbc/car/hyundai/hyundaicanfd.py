@@ -596,6 +596,7 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
       ret.append(packer.make_can_msg("CCNC_0x161", CAN.ECAN, values))
 
     if frame % 5 == 0 and CS.ccnc_msg_162 is not None and ccnc:
+      # Keep the camera's HDP_ICON display request independent of cruise and navigation styling.
       values = copy.copy(CS.ccnc_msg_162)
       for f in {"FAULT_FCA", "FAULT_LSS", "FAULT_DAS", "FAULT_LFA"}:
         values[f] = 0

@@ -508,6 +508,7 @@ BO_ 354 CCNC_0x162: 32 CCNC
  SG_ LR_DETECT : 163|5@1+ (1,0) [0|31] "" XXX
  SG_ LR_DETECT_DISTANCE : 175|8@0+ (0.1,0) [0|255] "m" XXX
  SG_ LR_DETECT_LATERAL : 176|7@1+ (0.1,0) [0|127] "m" XXX
+ SG_ HDP_ICON : 188|1@1+ (1,0) [0|1] "" XXX
  SG_ RR_DETECT : 192|5@1+ (1,0) [0|31] "" XXX
  SG_ RR_DETECT_DISTANCE : 197|8@1+ (0.1,0) [0|255] "m" XXX
  SG_ RR_DETECT_LATERAL : 205|7@1+ (0.1,0) [0|127] "m" XXX
@@ -843,17 +844,17 @@ BO_ 501 EV4_RX_1F5: 32 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
 
 BO_ 506 CLUSTER_SPEED_LIMIT: 32 CAM
- SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
- SG_ ALIVE_COUNTER : 16|8@1+ (1,0) [0|255] "" XXX
- SG_ SPEED_LIMIT_1 : 39|7@0+ (1,0) [0|255] "" XXX
- SG_ SPEED_LIMIT_2 : 47|7@0+ (1,0) [0|255] "" XXX
- SG_ SECONDARY_LIMIT_1 : 79|8@0+ (1,0) [0|127] "" XXX
- SG_ SECONDARY_LIMIT_2 : 103|8@0+ (1,0) [0|127] "" XXX
+ SG_ CHECKSUM : 0|16@1+ (1,0) [0|65535] "" XXX
+ SG_ COUNTER : 16|8@1+ (1,0) [0|255] "" XXX
+ SG_ SPEED_LIMIT_1 : 33|8@1+ (1,0) [0|255] "" XXX
+ SG_ SPEED_LIMIT_2 : 41|8@1+ (1,0) [0|255] "" XXX
+ SG_ SECONDARY_LIMIT_1 : 79|8@0+ (1,0) [0|255] "" XXX
+ SG_ SECONDARY_LIMIT_2 : 103|8@0+ (1,0) [0|255] "" XXX
  SG_ SPEED_LIMIT_3 : 119|8@0+ (1,0) [0|255] "" XXX
  SG_ ARROW_DOWN : 120|1@0+ (1,0) [0|1] "" XXX
  SG_ ARROW_UP : 121|1@0+ (1,0) [0|1] "" XXX
  SG_ NEW_SIGNAL_2 : 122|3@1+ (1,0) [0|7] "" XXX
- SG_ SPEED_CHANGE_BLINKING : 129|1@1+ (1,0) [0|3] "" XXX
+ SG_ SPEED_CHANGE_BLINKING : 129|1@1+ (1,0) [0|1] "" XXX
  SG_ CHIME_1 : 133|1@0+ (1,0) [0|1] "" XXX
  SG_ NEW_SIGNAL_4 : 143|8@0+ (1,0) [0|255] "" XXX
  SG_ NEW_SIGNAL_3 : 146|3@0+ (1,0) [0|7] "" XXX
@@ -1050,10 +1051,6 @@ BO_ 676 CAM_0x2a4: 24 XXX
  SG_ NEW_SIGNAL_9 : 144|16@1+ (1,0) [0|65535] "" XXX
  SG_ NEW_SIGNAL_10 : 160|16@1+ (1,0) [0|65535] "" XXX
  SG_ NEW_SIGNAL_11 : 176|16@1+ (1,0) [0|65535] "" XXX
- SG_ NEW_SIGNAL_12 : 192|16@1+ (1,0) [0|65535] "" XXX
- SG_ NEW_SIGNAL_13 : 208|16@1+ (1,0) [0|65535] "" XXX
- SG_ NEW_SIGNAL_14 : 224|16@1+ (1,0) [0|65535] "" XXX
- SG_ NEW_SIGNAL_15 : 240|16@1+ (1,0) [0|65535] "" XXX
 
 BO_ 682 EV4_RX_2AA: 32 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
@@ -1668,7 +1665,6 @@ CM_ SG_ 80 ActToiSta "This is a flag that is set to 1 when requesting the steeri
 CM_ SG_ 80 ToiFltSta "This fault flag is set when a fault in the LKA system has been detected by the LKA ECU such that LKA can no longer function. CAN failures, internal video ECU failures, hard-wired component (e.g. master switch) failures and other system logic failures are";
 CM_ SG_ 80 LKA_SysWrn "A signal that provides additional information on the operation of the LKA system for the HMI to display to the driver. This includes additional fault information, reasons for unavailability of the system and additional warnings like the hands-off warning";
 CM_ SG_ 80 LKA_UsmMod "This signal indicates LKA USM Mode";
-CM_ SG_ 80 Info_PedtrnDst "Distance of the nearest pedestrian";
 CM_ SG_ 96 BRAKE_PRESSURE "User applied brake pedal pressure. Ramps from computer applied pressure on falling edge of cruise. Cruise cancels if !=0";
 CM_ SG_ 96 AUTO_HOLD "AVH status. Indicates whether the vehicle is held with the hydraulic service brake";
 CM_ SG_ 96 AVH_I_LAMP "AutoHold indicator lamp state. 0 on, 1 off";
@@ -1756,6 +1752,7 @@ CM_ SG_ 298 ToiFltSta "This fault flag is set when a fault in the LKA system has
 CM_ SG_ 298 LKA_SysWrn "A signal that provides additional information on the operation of the LKA system for the HMI to display to the driver. This includes additional fault information, reasons for unavailability of the system and additional warnings like the hands-off warning";
 CM_ SG_ 298 FCA_LS_WrnSta "(Reverse Engineered) This signal was observed while ELK was taking over to prevent a blind spot collision.";
 CM_ SG_ 298 LKA_UsmMod "This signal indicates LKA USM Mode";
+CM_ SG_ 298 Info_PedtrnDst "Distance of the nearest pedestrian";
 CM_ SG_ 298 ELK_SymbDisp "Emergency Lane-Keeping";
 CM_ SG_ 298 Damping_Gain "ADAS Damping Gain for MDPS";
 CM_ SG_ 352 SET_ME_9 "has something to do with AEB settings";
@@ -2012,6 +2009,7 @@ VAL_ 354 SPEEDLIMIT_FLASH 0 "HIDDEN" 1 "ERROR" 2 "NORMAL" 4 "RED";
 VAL_ 354 ROAD_SIGNS 0 "HIDDEN" 1 "SCHOOL_ZONE" 2 "PEDESTRIAN_CROSSING" 8 "STOP" 9 "YIELD" 16 "DO_NOT_PASS" 19 "DO_NOT_ENTER" 24 "ROUNDABOUT" 26 "RIGHT_CURVE_AHEAD" 27 "LEFT_CURVE_AHEAD" 28 "SLIGHT_RIGHT_CURVE_AHEAD" 29 "SLIGHT_LEFT_CURVE_AHEAD";
 VAL_ 354 SPEEDLIMIT_WEATHER 0 "HIDDEN" 1 "RAIN" 2 "SNOW" 3 "RAIN+SNOW" 4 "TRAILER";
 VAL_ 354 VIBRATE 0 "NONE" 1 "VIBRATE";
+VAL_ 354 HDP_ICON 0 "HIDDEN" 1 "SHOWN";
 VAL_ 354 FF_DETECT 0 "HIDDEN" 1 "GRAY BOX" 2 "WHITE BOX" 3 "GRAY CAR" 4 "WHITE CAR" 5 "GRAY TRUCK" 6 "WHITE TRUCK" 7 "GRAY PERSON" 8 "WHITE PERSON" 9 "GRAY BICYCLE" 10 "WHITE BICYCLE" 11 "GRAY MOTORCYCLE" 12 "WHITE MOTORCYCLE" 13 "DARK CONE" 14 "ORANGE CONE";
 VAL_ 354 FF_DETECT_ALT 0 "HIDDEN" 1 "GRAY BOX" 2 "WHITE BOX" 3 "DIM CONE" 4 "ORANGE CONE";
 VAL_ 354 LF_DETECT 0 "HIDDEN" 1 "GRAY BOX" 2 "WHITE BOX" 3 "GRAY CAR" 4 "WHITE CAR" 5 "GRAY TRUCK" 6 "WHITE TRUCK" 7 "GRAY PERSON" 8 "WHITE PERSON" 9 "GRAY BICYCLE" 10 "WHITE BICYCLE" 11 "GRAY MOTORCYCLE" 12 "WHITE MOTORCYCLE" 13 "DARK CONE" 14 "ORANGE CONE";

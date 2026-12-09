@@ -87,10 +87,10 @@ def test_position_range_average_enters_and_exits_section(monkeypatch):
   parsers = _parsers(monkeypatch)
   packer = CANPacker('hyundai_canfd_generated')
   state = NaviState()
-  frame = packer.make_can_msg(NAVI.POSITION_MSG, 0, {'RangeAvgSpeed': 103})
+  frame = packer.make_can_msg(NAVI.POSITION_MSG, 0, {'RANGE_AVG_SPEED': 103})
   _, ret = _step(state, parsers, frames=[frame[:2]], speed_limit=100)
   assert ret.naviSectionActive and ret.naviSpeed == 100
-  frame = packer.make_can_msg(NAVI.POSITION_MSG, 0, {'RangeAvgSpeed': 0})
+  frame = packer.make_can_msg(NAVI.POSITION_MSG, 0, {'RANGE_AVG_SPEED': 0})
   _, ret = _step(state, parsers, timestamp=1_100_000_000, frames=[frame[:2]], speed_limit=100)
   assert not ret.naviSectionActive
 
@@ -201,7 +201,7 @@ def test_pv5_map_warning_ends_camera_and_consumes_cached_profile(monkeypatch):
   parsers = _parsers(monkeypatch, CAR.KIA_PV5)
   state = NaviState(wrapped=True)
   profile = CANPacker('hyundai_canfd_generated').make_can_msg(NAVI.WRAPPED_PROFILE_MSG, 0,
-                      {'PROLONG_VALUE': 0xB0, 'PROLONG_OFFSET': 200, 'PROLONG_PROFILE_TYPE': 16})
+                      {'VALUE': 0xB0, 'OFFSET': 200, 'PROFILE_TYPE': 16})
   warning, ret = _step(state, parsers, frames=[(0x364, HDA_50), profile[:2]], alt_frames=[(0x380, STATUS_50)])
   assert warning and ret.speedLimitDistance == 200
   ended = bytearray(HDA_50)
@@ -216,7 +216,7 @@ def test_pv5_notification_pulse_cannot_restart_a_passed_camera(monkeypatch):
   parsers = _parsers(monkeypatch, CAR.KIA_PV5)
   state = NaviState(wrapped=True)
   profile = CANPacker('hyundai_canfd_generated').make_can_msg(NAVI.WRAPPED_PROFILE_MSG, 0,
-                      {'PROLONG_VALUE': 0xB0, 'PROLONG_OFFSET': 200, 'PROLONG_PROFILE_TYPE': 16})
+                      {'VALUE': 0xB0, 'OFFSET': 200, 'PROFILE_TYPE': 16})
   assert _step(state, parsers, frames=[(0x364, HDA_50), profile[:2]], alt_frames=[(0x380, STATUS_50)])[0]
   warning, ret = _step(state, parsers, timestamp=1_050_000_000, frames=[(0x364, HDA_50)],
                        alt_frames=[(0x380, STATUS_50_LOW)])
@@ -232,7 +232,7 @@ def test_pv5_stale_navigation_cancels_stored_camera(monkeypatch, missing):
   parsers = _parsers(monkeypatch, CAR.KIA_PV5)
   state = NaviState(wrapped=True)
   profile = CANPacker('hyundai_canfd_generated').make_can_msg(NAVI.WRAPPED_PROFILE_MSG, 0,
-                      {'PROLONG_VALUE': 0xB0, 'PROLONG_OFFSET': 200, 'PROLONG_PROFILE_TYPE': 16})
+                      {'VALUE': 0xB0, 'OFFSET': 200, 'PROFILE_TYPE': 16})
   assert _step(state, parsers, frames=[(0x364, HDA_50), profile[:2]], alt_frames=[(0x380, STATUS_50)])[0]
   warning, ret = _step(state, parsers, timestamp=2_100_000_000,
                        frames=[] if missing in ('hda', 'both') else [(0x364, HDA_50)],
@@ -245,7 +245,7 @@ def test_pv5_does_not_use_legacy_kind_seven_to_start_a_section(monkeypatch):
   parsers = _parsers(monkeypatch, CAR.KIA_PV5)
   state = NaviState(wrapped=True)
   profile = CANPacker('hyundai_canfd_generated').make_can_msg(NAVI.WRAPPED_PROFILE_MSG, 0,
-                      {'PROLONG_VALUE': 0x117, 'PROLONG_OFFSET': 0, 'PROLONG_PROFILE_TYPE': 16})
+                      {'VALUE': 0x117, 'OFFSET': 0, 'PROFILE_TYPE': 16})
   _, ret = _step(state, parsers, frames=[(0x364, HDA_80), profile[:2]], alt_frames=[(0x380, SECTION_LOW)])
   assert not ret.naviSectionActive and not state.speed_zone_active
   assert not state.events

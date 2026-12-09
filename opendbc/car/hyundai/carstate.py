@@ -407,11 +407,11 @@ class CarState(CarStateBase):
       bsm_msg = cp_bsm_info.vl["BLINDSPOTS_REAR_CORNERS"]
 
       if self.CP.exFlags & HyundaiExFlags.CCNC_HDA2.value:
-        ret.leftBlindspot = bool(bsm_msg["OSMrrLamp_LeftIndSta"])
-        ret.rightBlindspot = bool(bsm_msg["OSMrrLamp_RightIndSta"])
+        ret.leftBlindspot = bool(bsm_msg["INDICATOR_LEFT_THREE"])
+        ret.rightBlindspot = bool(bsm_msg["INDICATOR_RIGHT_THREE"])
       else:
-        ret.leftBlindspot = bool(bsm_msg["BCW_LeftIndSta"])
-        ret.rightBlindspot = bool(bsm_msg["BCW_RightIndSta"])
+        ret.leftBlindspot = bool(bsm_msg["INDICATOR_LEFT_TWO"])
+        ret.rightBlindspot = bool(bsm_msg["INDICATOR_RIGHT_TWO"])
 
     # cruise state
     # CAN FD cars enable on main button press, set available if no TCS faults preventing engagement
@@ -499,10 +499,10 @@ class CarState(CarStateBase):
           ret.rightBlindspot = True
       if self.has_ccnc_msg_1b5:
         self.ccnc_msg_1b5 = cp.vl["CCNC_0x1b5"]
-        self.leftLnPosition = self.ccnc_msg_1b5["LeftLnPosition"]
-        self.leftLnQualStat = self.ccnc_msg_1b5["LeftLnQualStat"]
-        self.rightLnPosition = self.ccnc_msg_1b5["RightLnPosition"]
-        self.rightLnQualStat = self.ccnc_msg_1b5["RightLnQualStat"]
+        self.leftLnPosition = self.ccnc_msg_1b5["LEFT_POSITION"]
+        self.leftLnQualStat = self.ccnc_msg_1b5["LEFT_QUAL"]
+        self.rightLnPosition = self.ccnc_msg_1b5["RIGHT_POSITION"]
+        self.rightLnQualStat = self.ccnc_msg_1b5["RIGHT_QUAL"]
 
       self.tcs_info_373 = cp.vl["TCS"]
 
@@ -586,7 +586,7 @@ class CarState(CarStateBase):
       if self.CP.flags & HyundaiFlags.CANFD_CAMERA_SCC and self.CP.exFlags & HyundaiExFlags.CCNC.value:
         ret.naviLimitSpeed = cp_cam.vl["CCNC_0x162"]["SPEEDLIMIT"]
       else:
-        ret.naviLimitSpeed = cp.vl["CLUSTER_SPEED_LIMIT"]["NavSpeedLimit"]
+        ret.naviLimitSpeed = cp.vl["CLUSTER_SPEED_LIMIT"]["SPEED_LIMIT_2"]
 
     self.canfd_buttons = cp.vl[self.cruise_btns_msg_canfd]
 

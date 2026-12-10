@@ -2,7 +2,7 @@ import numpy as np
 from math import isfinite
 from opendbc.car import CanBusBase, DT_CTRL
 from opendbc.car.crc import CRC16_XMODEM
-from opendbc.car.hyundai.values import Buttons, HyundaiFlags, HyundaiExFlags
+from opendbc.car.hyundai.values import CAR, Buttons, HyundaiFlags, HyundaiExFlags
 from opendbc.car.hyundai.navi_state import NAVI
 
 import copy
@@ -18,6 +18,7 @@ LANE_LINE_UNSEEN = 14  # Ordinary absence; 1 remains the off phase of a departur
 BLINK_HOLD_CROSS_NEAR_M = 1.0
 BLINK_HOLD_CROSS_JUMP_M = 1.5
 BLINK_HOLD_RELEASE_PROGRESS = 0.6
+CCNC_HDP_ICON_CARS = (CAR.HYUNDAI_IONIQ5_PE, CAR.HYUNDAI_GRANDEUR_GN7, CAR.KIA_EV4)
 
 
 class BlinkerHold:
@@ -596,8 +597,9 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
       ret.append(packer.make_can_msg("CCNC_0x161", CAN.ECAN, values))
 
     if frame % 5 == 0 and CS.ccnc_msg_162 is not None and ccnc:
-      # Keep the camera's HDP_ICON display request independent of cruise and navigation styling.
       values = copy.copy(CS.ccnc_msg_162)
+      if CP.carFingerprint in CCNC_HDP_ICON_CARS and (cruise_enabled or lat_active):
+        values["HDP_ICON"] = 1
       for f in {"FAULT_FCA", "FAULT_LSS", "FAULT_DAS", "FAULT_LFA"}:
         values[f] = 0
 

@@ -5,7 +5,7 @@ import pytest
 from opendbc.can import CANPacker, CANParser
 from opendbc.car import structs
 from opendbc.car.hyundai import hyundaicanfd
-from opendbc.car.hyundai.values import HyundaiFlags, HyundaiExFlags
+from opendbc.car.hyundai.values import CAR, HyundaiFlags, HyundaiExFlags
 
 
 @pytest.fixture
@@ -50,11 +50,12 @@ def cluster(monkeypatch):
     assert (values['ALERTS_1'], values['ALERTS_3']) == (11, 18)
     return values
 
-  return SimpleNamespace(emit=emit, emit_messages=emit_messages, navigation=navigation, control=control, state=state)
+  return SimpleNamespace(emit=emit, emit_messages=emit_messages, navigation=navigation, control=control, state=state, cp=cp)
 
 
 def test_ccnc_162_preserves_stock_hdp_icon(cluster):
   parser = CANParser('hyundai_canfd_generated', [('CCNC_0x162', 20)], 2)
+  cluster.cp.carFingerprint = CAR.KIA_EV9
   cluster.state.ccnc_msg_161 = None
   cluster.control.latActive = True
   cluster.navigation.active = True
@@ -74,6 +75,30 @@ def test_ccnc_162_preserves_stock_hdp_icon(cluster):
     assert (data[23] >> 4) & 1 == icon
     assert (data[30] >> 3) & 7 == fault
     assert int.from_bytes(data[:2], 'little') == hyundaicanfd.hkg_can_fd_checksum(address, None, bytearray(data))
+
+
+@pytest.mark.parametrize('car', [CAR.HYUNDAI_IONIQ5_PE, CAR.HYUNDAI_GRANDEUR_GN7, CAR.KIA_EV4])
+def test_ccnc_162_hdp_icon_tracks_engagement(cluster, car):
+  cluster.cp.carFingerprint = car
+  cluster.state.ccnc_msg_161 = None
+  stock = {"HDP_ICON": 0, "FAULT_HDP": 2}
+  cluster.state.ccnc_msg_162 = stock
+  for frame, (cruise, lateral, icon) in enumerate((
+    (False, False, 0), (True, False, 1), (True, True, 1), (False, True, 1), (False, False, 0),
+  ), start=1):
+    cluster.control.enabled = cruise
+    cluster.control.latActive = lateral
+    assert cluster.emit_messages(frame * 5 - 1) == []
+    [(address, data, bus)] = cluster.emit_messages(frame * 5)
+    assert (address, bus) == (0x162, 0)
+    assert data[23] & 0x10 == icon << 4
+    assert (data[30] >> 3) & 7 == 2
+    assert int.from_bytes(data[:2], 'little') == hyundaicanfd.hkg_can_fd_checksum(address, None, bytearray(data))
+    assert stock["HDP_ICON"] == 0
+
+  stock["HDP_ICON"] = 1
+  [(_, data, _)] = cluster.emit_messages(30)
+  assert data[23] & 0x10
 
 
 @pytest.mark.parametrize('main,enabled,normal', [(True, True, 1), (True, False, 3), (False, False, 7), (False, True, 1)])

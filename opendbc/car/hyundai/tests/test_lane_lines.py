@@ -38,6 +38,7 @@ def cluster(monkeypatch):
 
 
 def _lane_values(cluster, frame=5):
+  cluster.state.ccnc_display_updates = {0x161}
   cp = structs.CarParams(flags=int(HyundaiFlags.CANFD_CAMERA_SCC), exFlags=int(HyundaiExFlags.CCNC))
   messages = hyundaicanfd.create_adrv_messages(cluster.packer, cp, cluster.control, cluster.state,
                                              cluster.model, SimpleNamespace(ECAN=0, CAM=2), frame, 80,

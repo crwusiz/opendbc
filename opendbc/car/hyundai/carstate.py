@@ -89,6 +89,7 @@ class CarState(CarStateBase):
 
     self.ccnc_msg_161 = None
     self.ccnc_msg_162 = None
+    self.ccnc_display_updates: set[int] = set()
     self.left_lane_line_warning = LaneLineWarning()
     self.right_lane_line_warning = LaneLineWarning()
     self.left_lane_line_visibility = LaneLineVisibility()
@@ -460,6 +461,12 @@ class CarState(CarStateBase):
       corner_detected = False
       self.ccnc_msg_161 = cp_cam.vl["CCNC_0x161"] if self.has_ccnc_msg_161 else None
       self.ccnc_msg_162 = cp_cam.vl["CCNC_0x162"] if self.has_ccnc_msg_162 else None
+      # Only replace a display frame after the camera parser accepts fresh data for it.
+      self.ccnc_display_updates.clear()
+      if self.has_ccnc_msg_161 and cp_cam.vl_all[0x161]["COUNTER"]:
+        self.ccnc_display_updates.add(0x161)
+      if self.has_ccnc_msg_162 and cp_cam.vl_all[0x162]["COUNTER"]:
+        self.ccnc_display_updates.add(0x162)
       self.adrv_msg_160 = cp_cam.vl["ADRV_0x160"] if self.has_adrv_msg_160 else None
       self.adrv_msg_200 = cp_cam.vl["ADRV_0x200"] if self.has_adrv_msg_200 else None
       self.adrv_msg_1ea = cp_cam.vl["ADRV_0x1ea"] if self.has_adrv_msg_1ea else None

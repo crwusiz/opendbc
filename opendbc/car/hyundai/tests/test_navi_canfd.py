@@ -285,7 +285,7 @@ def test_cluster_navigation_icon_uses_native_navigation_availability(monkeypatch
   out = structs.CarState(naviAvailable=native)
   out.cruiseState.available = main
   cs = SimpleNamespace(out=out, lfahda_cluster_info=None, cruise_buttons_msg=None, adrv_msg_160=None,
-                       adrv_msg_1ea=None, ccnc_msg_162=None, ccnc_msg_161={key: 0 for key in definition.sigs},
+                       adrv_msg_1ea=None, ccnc_msg_162=None, ccnc_msg_161={key: 0 for key in definition.sigs}, ccnc_display_updates={0x161},
                        left_lane_line_warning=hyundaicanfd.LaneLineWarning(),
                        right_lane_line_warning=hyundaicanfd.LaneLineWarning(),
                        left_lane_line_visibility=hyundaicanfd.LaneLineVisibility(),

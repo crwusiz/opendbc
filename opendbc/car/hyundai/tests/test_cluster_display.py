@@ -3,8 +3,8 @@ from types import SimpleNamespace
 import pytest
 
 from opendbc.can import CANPacker, CANParser
-from opendbc.car import structs
-from opendbc.car.hyundai import hyundaicanfd
+from opendbc.car import Bus, structs
+from opendbc.car.hyundai import carstate, hyundaicanfd
 from opendbc.car.hyundai.values import CAR, HyundaiFlags, HyundaiExFlags
 
 
@@ -24,7 +24,7 @@ def cluster(monkeypatch):
   stock.update(ALERTS_1=11, ALERTS_3=18, LANE_HIGHLIGHT=5, LANE_HIGHLIGHT_DISTANCE=123.4)
   out = structs.CarState()
   out.cruiseState.available = True
-  state = SimpleNamespace(out=out, ccnc_msg_161=stock, ccnc_msg_162=None, adrv_msg_160=None,
+  state = SimpleNamespace(out=out, ccnc_msg_161=stock, ccnc_msg_162=None, ccnc_display_updates=set(), adrv_msg_160=None,
                           adrv_msg_1ea=None, lfahda_cluster_info=None, cruise_buttons_msg=None,
                           leftLnPosition=1.7, rightLnPosition=1.7, leftLnQualStat=2, rightLnQualStat=2,
                           left_lane_line_warning=hyundaicanfd.LaneLineWarning(),
@@ -40,6 +40,7 @@ def cluster(monkeypatch):
 
   def emit(frame=5):
     original = stock.copy()
+    state.ccnc_display_updates = {0x161}
     messages = emit_messages(frame)
     assert len(messages) == 1
     address, data, bus = messages[0]
@@ -69,6 +70,7 @@ def test_ccnc_162_preserves_stock_hdp_icon(cluster):
     stock[:2] = hyundaicanfd.hkg_can_fd_checksum(0x162, None, stock).to_bytes(2, 'little')
     assert parser.update([(counter * 50_000_000, [(0x162, bytes(stock), 2)])]) == {0x162}
     cluster.state.ccnc_msg_162 = parser.vl['CCNC_0x162']
+    cluster.state.ccnc_display_updates = {0x162}
     assert cluster.state.ccnc_msg_162['HDP_ICON'] == icon
     [(address, data, bus)] = cluster.emit_messages(counter * 5)
     assert (address, bus) == (0x162, 0)
@@ -77,11 +79,57 @@ def test_ccnc_162_preserves_stock_hdp_icon(cluster):
     assert int.from_bytes(data[:2], 'little') == hyundaicanfd.hkg_can_fd_checksum(address, None, bytearray(data))
 
 
+def test_ccnc_replaces_each_fresh_camera_display_frame_once(cluster, monkeypatch):
+  cp = structs.CarParams(carFingerprint=CAR.HYUNDAI_IONIQ5_PE, flags=int(CAR.HYUNDAI_IONIQ5_PE.config.flags | HyundaiFlags.CANFD_CAMERA_SCC),
+                         exFlags=int(HyundaiExFlags.CCNC), safetyConfigs=[{}])
+  monkeypatch.setattr(carstate, 'Params', lambda: {'FingerPrints': '{0: {}, 1: {}, 2: {353: 32, 354: 32}}'})
+  state = carstate.CarState(cp)
+  parsers = state.get_can_parsers(cp)
+  cam = parsers[Bus.cam]
+  packer = CANPacker(cam.dbc_name)
+  can = SimpleNamespace(ECAN=0, CAM=cam.bus)
+
+  def emit(frame):
+    return hyundaicanfd.create_adrv_messages(packer, cp, cluster.control, state, None, can, frame, 80, cluster.control.hudControl)
+
+  def step(frame, inputs):
+    cam.update([(1_000_000_000 + frame * 10_000_000, inputs)])
+    state.update(parsers)
+    output = emit(frame)
+    assert not emit(frame)
+    for address, data, bus in output:
+      assert bus == can.ECAN
+      assert int.from_bytes(data[:2], 'little') == hyundaicanfd.hkg_can_fd_checksum(address, None, bytearray(data))
+    return [(address, data[2]) for address, data, _ in output]
+
+  def camera(address, counter):
+    return packer.make_can_msg(address, cam.bus, {'COUNTER': counter})
+
+  assert step(0, []) == []
+  assert step(2, [camera(0x161, 70), camera(0x162, 255)]) == [(0x161, 70), (0x162, 255)]
+  assert step(5, []) == []
+  assert step(6, [camera(0x162, 0)]) == [(0x162, 0)]
+  assert step(7, [camera(0x161, 71)]) == [(0x161, 71)]
+  address, data, bus = camera(0x162, 1)
+  assert step(10, [(address, data[:-1] + bytes([data[-1] ^ 1]), bus)]) == []
+  assert step(900, []) == []
+  assert step(902, [camera(0x162, 2)]) == [(0x162, 2)]
+
+
+@pytest.mark.parametrize('alert2,alert3', [(1, 0), (2, 0), (0, 26)])
+def test_stock_hands_on_warning_and_chime_remain_together(cluster, alert2, alert3):
+  cluster.state.ccnc_msg_161.update(ALERTS_2=alert2, ALERTS_3=alert3, SOUNDS_2=3)
+  cluster.state.ccnc_display_updates = {0x161}
+  [(_, data, _)] = cluster.emit_messages(2)
+  raw = int.from_bytes(data, 'little')
+  assert ((raw >> 134) & 31, (raw >> 139) & 31, (raw >> 164) & 15) == (alert2, alert3, 3)
+
+
 @pytest.mark.parametrize('car', [CAR.HYUNDAI_IONIQ5_PE, CAR.HYUNDAI_GRANDEUR_GN7, CAR.KIA_EV4])
 def test_ccnc_162_hdp_icon_tracks_engagement(cluster, car):
   cluster.cp.carFingerprint = car
   cluster.state.ccnc_msg_161 = None
-  stock = {"HDP_ICON": 0, "FAULT_HDP": 2}
+  stock = {"HDP_ICON": 0, "FAULT_HDP": 2, "FAULT_FCA": 3, "FAULT_LSS": 2, "FAULT_DAS": 4, "FAULT_LFA": 1}
   cluster.state.ccnc_msg_162 = stock
   for frame, (cruise, lateral, icon) in enumerate((
     (False, False, 0), (True, False, 1), (True, True, 1), (False, True, 1), (False, False, 0),
@@ -89,14 +137,18 @@ def test_ccnc_162_hdp_icon_tracks_engagement(cluster, car):
     cluster.control.enabled = cruise
     cluster.control.latActive = lateral
     assert cluster.emit_messages(frame * 5 - 1) == []
+    cluster.state.ccnc_display_updates = {0x162}
     [(address, data, bus)] = cluster.emit_messages(frame * 5)
     assert (address, bus) == (0x162, 0)
     assert data[23] & 0x10 == icon << 4
     assert (data[30] >> 3) & 7 == 2
+    raw = int.from_bytes(data, 'little')
+    assert tuple((raw >> bit) & 7 for bit in (216, 219, 246, 234)) == (3, 2, 4, 1)
     assert int.from_bytes(data[:2], 'little') == hyundaicanfd.hkg_can_fd_checksum(address, None, bytearray(data))
     assert stock["HDP_ICON"] == 0
 
   stock["HDP_ICON"] = 1
+  cluster.state.ccnc_display_updates = {0x162}
   [(_, data, _)] = cluster.emit_messages(30)
   assert data[23] & 0x10
 

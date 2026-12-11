@@ -456,9 +456,9 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
         values = copy.copy(CS.adrv_msg_160)
         ret.append(packer.make_can_msg("ADRV_0x160", CAN.ECAN, values))
 
-    if frame % 5 == 0 and CS.ccnc_msg_161 is not None and ccnc:
-      if not hasattr(create_adrv_messages, '_lane_line_check') or frame % 100 == 0:
-        create_adrv_messages._lane_line_check = Params().get("LaneLineCheck", return_default=True) or 0
+    if ccnc and CS.ccnc_msg_161 is not None and (frame % 100 == 0 or not hasattr(create_adrv_messages, '_lane_line_check')):
+      create_adrv_messages._lane_line_check = Params().get("LaneLineCheck", return_default=True) or 0
+    if ccnc and CS.ccnc_msg_161 is not None and 0x161 in CS.ccnc_display_updates:
       lane_line_check = create_adrv_messages._lane_line_check
 
       background = 1 if cruise_enabled else 3 if main_enabled else 7
@@ -505,7 +505,7 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
         "LCA_LEFT_ICON": 1 if CS.out.leftBlindspot else 2,
         "LCA_RIGHT_ICON": 1 if CS.out.rightBlindspot else 2,
 
-        "SOUNDS_2": 0,
+        "SOUNDS_2": values["SOUNDS_2"] if values["ALERTS_2"] in (1, 2) or values["ALERTS_3"] == 26 else 0,
       }
 
       if md is not None:
@@ -514,8 +514,8 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
         values["LANE_RIGHT"] = 1 if desire_raw in (2, 4) else 0
 
       alerts_disable_map = {
-        "ALERTS_2": [1, 2, 5],
-        "ALERTS_3": [17, 26],
+        "ALERTS_2": [5],
+        "ALERTS_3": [17],
         "ALERTS_5": [1, 4, 5],
       }
 
@@ -595,13 +595,12 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
         values["LANELINE_RIGHT_POSITION"] = right_lane
 
       ret.append(packer.make_can_msg("CCNC_0x161", CAN.ECAN, values))
+      CS.ccnc_display_updates.remove(0x161)
 
-    if frame % 5 == 0 and CS.ccnc_msg_162 is not None and ccnc:
+    if ccnc and CS.ccnc_msg_162 is not None and 0x162 in CS.ccnc_display_updates:
       values = copy.copy(CS.ccnc_msg_162)
       if CP.carFingerprint in CCNC_HDP_ICON_CARS and (cruise_enabled or lat_active):
         values["HDP_ICON"] = 1
-      for f in {"FAULT_FCA", "FAULT_LSS", "FAULT_DAS", "FAULT_LFA"}:
-        values[f] = 0
 
       _make_ccnc_values(
         values, CS, lat_active, frame, hud,
@@ -617,6 +616,7 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
         values["VIBRATE"] = 1
 
       ret.append(packer.make_can_msg("CCNC_0x162", CAN.ECAN, values))
+      CS.ccnc_display_updates.remove(0x162)
 
     if frame % 5 == 0 and CS.adrv_msg_1ea is not None:
       values = copy.copy(CS.adrv_msg_1ea)

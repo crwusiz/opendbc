@@ -1,8 +1,10 @@
 import math
+from collections.abc import Mapping
 from types import SimpleNamespace
+from typing import TypedDict
 
 from opendbc.car import DT_CTRL
-from opendbc.car.common.conversions import Conversions as CV, UnitConverter
+from opendbc.car.common.conversions import Conversions, UnitConverter
 
 
 NAVI = SimpleNamespace(
@@ -38,6 +40,13 @@ NAVI = SimpleNamespace(
 )
 
 
+class _NaviEvent(TypedDict):
+  type: str
+  speed: int
+  kind: int
+  target: float
+
+
 class NaviState:
   def __init__(self, params=None, *, wrapped=False):
     self.wrapped = wrapped
@@ -60,8 +69,8 @@ class NaviState:
     self.curve_lower_limit = max(5.0, NAVI.CURVE_LOWER_LIMIT)
     self.curve_decel_rate = 1.2 if params is None else max(0.01, NAVI.CURVE_DECEL_RATE * 0.01)
     self.curve_control_end = max(0.0, NAVI.CURVE_CONTROL_END)
-    self.events = []
-    self.curves = []
+    self.events: list[_NaviEvent] = []
+    self.curves: list[dict[str, float]] = []
     self.segment_timestamp = 0
     self.curve_timestamp = 0
     self.profile_timestamp = 0
@@ -100,11 +109,12 @@ class NaviState:
     self.speed_zone_speed = 0.0
 
   @staticmethod
-  def _message_timestamp(cp, name):
-    return max(cp.ts_nanos.get(name, {}).values(), default=0)
+  def _message_timestamp(cp, name: str) -> int:
+    timestamps: dict[str, int] = cp.ts_nanos.get(name, {})
+    return max(timestamps.values(), default=0)
 
   @staticmethod
-  def _timestamp_recent(timestamp, now, timeout_ns):
+  def _timestamp_recent(timestamp: int, now: int, timeout_ns: int) -> bool:
     return timestamp > 0 and 0 <= now - timestamp <= timeout_ns
 
   @staticmethod
@@ -122,7 +132,7 @@ class NaviState:
             self.road_class in NAVI.CONTROLLED_ACCESS_ROAD_CLASSES)
 
   @staticmethod
-  def _profile_signal(values, name, legacy_name, default, prefix="PROLONG"):
+  def _profile_signal(values: Mapping[str, float], name: str, legacy_name: str, default: int, prefix: str = "PROLONG") -> int:
     # The local DBC uses uppercase names; older and wrapped DBCs use aliases.
     for key in (name, f"{prefix}_{name}", legacy_name):
       if key in values:
@@ -249,7 +259,7 @@ class NaviState:
       ret.naviCurveCurvature = best_curve["curvature"]
 
   @staticmethod
-  def _classify_profile(profile):
+  def _classify_profile(profile: Mapping[str, int]) -> tuple[str, int, int] | None:
     if profile["profile_type"] != 16:
       return None
 
@@ -304,7 +314,7 @@ class NaviState:
     # sparse future spot data and must not be used alone to hold this state.
     position_timestamp = self._message_timestamp(cp, NAVI.POSITION_MSG)
     position_seen = position_timestamp > 0
-    position_recent = self._timestamp_recent(position_timestamp, getattr(cp, "_last_update_nanos", position_timestamp),
+    position_recent = self._timestamp_recent(position_timestamp, getattr(cp, "last_update_nanos", position_timestamp),
                                              NAVI.POSITION_TIMEOUT_NS)
     range_avg_speed = (int(self.position.get("RANGE_AVG_SPEED", self.position.get("RangeAvgSpeed", 0)))
                        if position_recent and self.position is not None else 0)
@@ -441,14 +451,14 @@ class NaviState:
     if parser is None:
       return False
     timestamp = self._message_timestamp(parser, name)
-    return self._timestamp_recent(timestamp, cp._last_update_nanos, NAVI.STATUS_TIMEOUT_NS) and not parser.bus_timeout
+    return self._timestamp_recent(timestamp, cp.last_update_nanos, NAVI.STATUS_TIMEOUT_NS) and not parser.bus_timeout
 
   def _update_wrapped_status(self, cp, ret, profile_timestamp):
     fresh = (self._wrapped_message_fresh(cp, cp, NAVI.WRAPPED_HDA_MSG) and
              self._wrapped_message_fresh(cp, self.cp_alt, NAVI.STATUS_MSG) and
              self.hda_info is not None and self.status is not None)
     raw_speed = int(self.hda_info["SPEED_LIMIT"]) if fresh else 0
-    speed = raw_speed * (1.0 if self.is_metric else CV.MPH_TO_KPH)
+    speed = raw_speed * (1.0 if self.is_metric else Conversions.MPH_TO_KPH)
     ret.speedLimit = speed if 0 < raw_speed < 255 else 0.0
     map_warning = fresh and int(self.hda_info["MapSource"]) == 2 and 0 < raw_speed < 255
 
@@ -514,7 +524,7 @@ class NaviState:
     if not self.wrapped and hda_info is not None:
       # The parser retains 0x4A3 after the head unit stops sending it.
       timestamp = self._message_timestamp(cp, NAVI.HDA_MSG)
-      if not self._timestamp_recent(timestamp, cp._last_update_nanos, NAVI.STATUS_TIMEOUT_NS):
+      if not self._timestamp_recent(timestamp, cp.last_update_nanos, NAVI.STATUS_TIMEOUT_NS):
         hda_info = None
         speed_limit_cam = False
         ret.speedLimit = 0.0

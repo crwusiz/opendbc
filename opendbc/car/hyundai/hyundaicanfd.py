@@ -505,7 +505,7 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
         "LCA_LEFT_ICON": 1 if CS.out.leftBlindspot else 2,
         "LCA_RIGHT_ICON": 1 if CS.out.rightBlindspot else 2,
 
-        "SOUNDS_2": values["SOUNDS_2"] if values["ALERTS_2"] in (1, 2) or values["ALERTS_3"] == 26 else 0,
+        "SOUNDS_2": 0,
       }
 
       if md is not None:
@@ -514,8 +514,8 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
         values["LANE_RIGHT"] = 1 if desire_raw in (2, 4) else 0
 
       alerts_disable_map = {
-        "ALERTS_2": [5],
-        "ALERTS_3": [17],
+        "ALERTS_2": [1, 2, 5],
+        "ALERTS_3": [17, 26],
         "ALERTS_5": [1, 4, 5],
       }
 

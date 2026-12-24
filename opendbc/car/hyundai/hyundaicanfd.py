@@ -412,6 +412,19 @@ def create_fca_warning_light(packer, CP, CAN, frame):
   return ret
 
 
+def _copy_camera_buttons(CP, CS):
+  if CS.cruise_buttons_msg is None:
+    return False
+  if CS.cruise_btns_msg_canfd != "CRUISE_BUTTONS":
+    return True
+  # The LKA longitudinal safety configuration does not allow 0x1CF on
+  # CAM. The original switch frame already has its own forwarding path.
+  # Do not duplicate it or redirect it to another bus.
+  if CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG and CP.openpilotLongitudinalControl:
+    return False
+  return CS.cruise_buttons_msg.get("CRUISE_BUTTONS", Buttons.NONE) != Buttons.NONE
+
+
 def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
   main_enabled = CS.out.cruiseState.available
   cruise_enabled = CC.enabled
@@ -434,10 +447,7 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
     if CS.lfahda_cluster_info is not None:
       HDA_CntrlModSta = CS.lfahda_cluster_info["HDA_CntrlModSta"]
 
-    # Panda rejects neutral 0x1cf copies even with LDA/main set. The stock
-    # frame is already forwarded; don't submit a rejected copy at 50 Hz.
-    if (frame % 2 == 0 and CS.cruise_buttons_msg is not None and
-        (CS.cruise_btns_msg_canfd != "CRUISE_BUTTONS" or CS.cruise_buttons_msg.get("CRUISE_BUTTONS", Buttons.NONE) != Buttons.NONE)):
+    if frame % 2 == 0 and _copy_camera_buttons(CP, CS):
       values = copy.copy(CS.cruise_buttons_msg)
       if CS.lfahda_cluster_info is not None and CS.lfahda_cluster_info["HDA_LFA_SymSta"] == 0 and 0 < frame % 200 < 12:
         values["LDA_BTN"] = 1
@@ -473,6 +483,9 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
         lane_highlight = 4 if hud.leftLaneDepart or hud.rightLaneDepart else 3 if hdp_active else 1
 
       values = copy.copy(CS.ccnc_msg_161)
+      # Keep the stock hands-on indication and its sound together, including
+      # a silent first stage. Never synthesize or latch a chime on a later frame.
+      hands_on_warning = values.get("ALERTS_2") in (1, 2) or values.get("ALERTS_3") == 26
       values |= {
         "SETSPEED": 6 if hdp_active else 3 if main_enabled else 0,
         "SETSPEED_HUD": 5 if hdp_active else 2 if cruise_enabled else 1,
@@ -505,7 +518,7 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
         "LCA_LEFT_ICON": 1 if CS.out.leftBlindspot else 2,
         "LCA_RIGHT_ICON": 1 if CS.out.rightBlindspot else 2,
 
-        "SOUNDS_2": 0,
+        "SOUNDS_2": values.get("SOUNDS_2", 0) if hands_on_warning else 0,
       }
 
       if md is not None:
@@ -514,8 +527,8 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
         values["LANE_RIGHT"] = 1 if desire_raw in (2, 4) else 0
 
       alerts_disable_map = {
-        "ALERTS_2": [1, 2, 5],
-        "ALERTS_3": [17, 26],
+        "ALERTS_2": [5],
+        "ALERTS_3": [17],
         "ALERTS_5": [1, 4, 5],
       }
 

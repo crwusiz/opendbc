@@ -25,7 +25,9 @@ def disable_ecu(can_recv, can_send, bus=0, addr=0x7d0, sub_addr=None, com_cont_r
         query = IsoTpParallelQuery(can_send, can_recv, bus, [(addr, sub_addr)], [com_cont_req], [COM_CONT_RESPONSE])
         query.get_data(0)
 
-        carlog.warning("ecu disabled")
+        # The request suppresses a positive response. A later negative
+        # response can still appear on CAN after this nonblocking query.
+        carlog.warning(f"communication control requested for {hex(addr)} on bus {bus}, result unconfirmed")
         return True
 
     except Exception:

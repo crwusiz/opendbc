@@ -75,11 +75,15 @@ def test_stalk_alias_and_wrong_payload_size_are_ignored(blinkers):
   assert blinkers.parser.can_valid
 
 
-@pytest.mark.parametrize("name,button,expected", [
-  ("CRUISE_BUTTONS", 0, False), ("CRUISE_BUTTONS", 1, True), ("CRUISE_BUTTONS", 2, True),
-  ("CRUISE_BUTTONS", 4, True), ("CRUISE_BUTTONS_ALT", 0, True),
+@pytest.mark.parametrize("name,button,lka,longitudinal,expected", [
+  ("CRUISE_BUTTONS", 0, False, False, False), ("CRUISE_BUTTONS", 1, False, False, True),
+  ("CRUISE_BUTTONS", 2, False, False, True), ("CRUISE_BUTTONS", 4, False, False, True),
+  ("CRUISE_BUTTONS_ALT", 0, False, False, True), ("CRUISE_BUTTONS_ALT", 2, True, True, True),
+  ("CRUISE_BUTTONS", 2, True, False, True), ("CRUISE_BUTTONS", 2, False, True, True),
+  ("CRUISE_BUTTONS", 0, True, True, False), ("CRUISE_BUTTONS", 1, True, True, False),
+  ("CRUISE_BUTTONS", 2, True, True, False), ("CRUISE_BUTTONS", 4, True, True, False),
 ])
-def test_adrv_omits_only_neutral_standard_button_copies(monkeypatch, name, button, expected):
+def test_adrv_omits_rejected_camera_button_copies(monkeypatch, name, button, lka, longitudinal, expected):
   monkeypatch.setattr(hyundaicanfd.SpeedLimiter, "instance",
                       lambda: SimpleNamespace(recv=lambda: None, get_active=lambda: False))
   packer = CANPacker("hyundai_canfd_generated")
@@ -89,7 +93,8 @@ def test_adrv_omits_only_neutral_standard_button_copies(monkeypatch, name, butto
   state = SimpleNamespace(out=structs.CarState(), MainMode_ACC=False, cruise_btns_msg_canfd=name, cruise_buttons_msg=stock,
                           lfahda_cluster_info={"HDA_CntrlModSta": 0, "HDA_LFA_SymSta": 0},
                           adrv_msg_1ea=None, adrv_msg_160=None, ccnc_msg_161=None, ccnc_msg_162=None)
-  cp = structs.CarParams(flags=int(HyundaiFlags.CANFD_CAMERA_SCC))
+  flags = HyundaiFlags.CANFD_CAMERA_SCC | (HyundaiFlags.CANFD_LKA_STEER_MSG if lka else 0)
+  cp = structs.CarParams(flags=int(flags), openpilotLongitudinalControl=longitudinal)
   control = structs.CarControl(enabled=True)
   messages = hyundaicanfd.create_adrv_messages(packer, cp, control, state, None, SimpleNamespace(ECAN=0, CAM=2),
                                                2, 80, control.hudControl)

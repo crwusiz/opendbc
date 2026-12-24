@@ -125,6 +125,21 @@ def test_stock_hands_on_warning_and_chime_remain_together(cluster, alert2, alert
   assert ((raw >> 134) & 31, (raw >> 139) & 31, (raw >> 164) & 15) == (alert2, alert3, 3)
 
 
+def test_stock_hands_on_stages_keep_counter_and_chime_until_clear(cluster):
+  for frame, (alert, sound) in enumerate(((1, 0), (2, 3), (2, 0), (0, 0)), start=1):
+    counter = (253 + frame) % 256
+    stock = cluster.state.ccnc_msg_161
+    stock.update(COUNTER=counter, ALERTS_2=alert, ALERTS_3=0, SOUNDS_2=sound)
+    original = stock.copy()
+    cluster.state.ccnc_display_updates = {0x161}
+    [(address, data, bus)] = cluster.emit_messages(frame)
+    raw = int.from_bytes(data, 'little')
+    assert (address, bus, data[2]) == (0x161, 0, counter)
+    assert ((raw >> 134) & 31, (raw >> 164) & 15) == (alert, sound)
+    assert int.from_bytes(data[:2], 'little') == hyundaicanfd.hkg_can_fd_checksum(address, None, bytearray(data))
+    assert stock == original and not cluster.emit_messages(frame)
+
+
 @pytest.mark.parametrize('car', [CAR.HYUNDAI_IONIQ5_PE, CAR.HYUNDAI_GRANDEUR_GN7, CAR.KIA_EV4])
 def test_ccnc_162_hdp_icon_tracks_engagement(cluster, car):
   cluster.cp.carFingerprint = car

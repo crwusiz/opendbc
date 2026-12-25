@@ -13,17 +13,15 @@ from opendbc.car.hyundai.values import HyundaiFlags, HyundaiExFlags
 
 @pytest.fixture
 def cluster(monkeypatch):
-  params = {'LaneLineCheck': 0}
-  monkeypatch.setattr(hyundaicanfd, 'Params', lambda: SimpleNamespace(get=lambda key, **kwargs: params[key]))
   monkeypatch.setattr(hyundaicanfd.SpeedLimiter, 'instance',
                       lambda: SimpleNamespace(recv=lambda: None, get_active=lambda: False))
-  monkeypatch.delattr(hyundaicanfd.create_adrv_messages, '_lane_line_check', raising=False)
   packer = CANPacker('hyundai_canfd_generated')
   definition = packer.dbc.name_to_msg['CCNC_0x161']
   stock = {key: 0 for key in definition.sigs}
-  out = structs.CarState(leftLaneLine=10, rightLaneLine=11)
+  out = structs.CarState(leftLaneLine=10, rightLaneLine=0)
   out.cruiseState.available = True
   state = SimpleNamespace(out=out, ccnc_msg_161=stock, ccnc_msg_162=None, adrv_msg_160=None,
+                          ccnc_display=hyundaicanfd.CcncDisplay(),
                           adrv_msg_1ea=None, lfahda_cluster_info=None, cruise_buttons_msg=None,
                           left_lane_line_warning=hyundaicanfd.LaneLineWarning(),
                           right_lane_line_warning=hyundaicanfd.LaneLineWarning(),
@@ -34,7 +32,7 @@ def cluster(monkeypatch):
   control.hudControl.rightLaneVisible = True
   model = log.ModelDataV2.new_message(laneLineProbs=[0., 0.9, 0.9, 0.])
   return SimpleNamespace(packer=packer, definition=definition, stock=stock, original=stock.copy(),
-                         state=state, control=control, model=model, params=params)
+                         state=state, control=control, model=model)
 
 
 def _lane_values(cluster, frame=5):
@@ -53,10 +51,11 @@ def _lane_values(cluster, frame=5):
 
 @pytest.mark.parametrize('line,available,expected', [
   (10, False, 8), (10, True, 10), (15, False, 8), (15, True, 10),
-  (11, False, 2), (11, True, 6), (14, False, 2), (14, True, 6),
-  (12, False, 2), (12, True, 6), (30, False, 8), (30, True, 10),
+  (11, False, 4), (11, True, 4), (14, False, 4), (14, True, 4),
+  (12, False, 4), (12, True, 4), (30, False, 8), (30, True, 10),
+  (20, False, 8), (25, True, 10), (21, False, 4), (31, True, 4),
 ])
-def test_known_lane_type_selects_solid_or_dashed_style(cluster, line, available, expected):
+def test_lane_type_controls_warning_and_dashed_style_regardless_of_color(cluster, line, available, expected):
   cluster.state.out.leftLaneLine = line
   cluster.model.meta.laneChangeAvailableLeft = available
   assert _lane_values(cluster) == (expected, 2)
@@ -67,9 +66,9 @@ def test_left_and_right_lane_styles_are_independent(cluster):
   cluster.state.out.rightLaneLine = 15
   cluster.model.meta.laneChangeAvailableLeft = True
   cluster.model.meta.laneChangeAvailableRight = True
-  assert _lane_values(cluster) == (6, 10)
+  assert _lane_values(cluster) == (4, 10)
   cluster.state.out.rightBlindspot = True
-  assert _lane_values(cluster) == (6, 4)
+  assert _lane_values(cluster) == (4, 4)
 
 
 @pytest.mark.parametrize('lane_line,lane_prob,visible', [
@@ -104,10 +103,12 @@ def test_model_visibility_without_oem_type_uses_solid_style(cluster):
 
 def test_oem_detection_is_used_without_model_data(cluster):
   cluster.model = None
-  assert _lane_values(cluster) == (8, 2)
+  cluster.state.out.rightLaneLine = 11
+  assert _lane_values(cluster) == (8, 4)
   cluster.state.out.leftLaneLine = 0
   cluster.state.out.rightLaneLine = 0
-  assert _lane_values(cluster) == (14, 14)
+  assert _lane_values(cluster, 10) == (14, 4)  # Keep the solid-line warning during the clear delay.
+  assert _lane_values(cluster, 80) == (14, 14)
 
 
 def test_low_probability_requires_one_second_before_hiding(cluster):
@@ -143,10 +144,9 @@ def test_visibility_timers_are_independent(cluster):
   assert _lane_values(cluster, 120) == (14, 14)
 
 
-@pytest.mark.parametrize('mode', [0, 1])
-def test_unknown_oem_line_does_not_create_warning_or_green(cluster, mode):
-  cluster.params['LaneLineCheck'] = mode
-  cluster.state.out.leftLaneLine = -1
+@pytest.mark.parametrize('line', [-1, 0])
+def test_unknown_oem_line_does_not_create_warning_or_green(cluster, line):
+  cluster.state.out.leftLaneLine = line
   cluster.model.meta.laneChangeAvailableLeft = True
   assert _lane_values(cluster)[0] == 2
 
@@ -165,27 +165,28 @@ def test_departure_warning_blinks_even_when_lane_is_unseen(cluster):
   assert _lane_values(cluster, 155) == (1, 2)
 
 
-def test_lane_warning_overrides_dashed_style(cluster):
+def test_blindspot_warning_overrides_dashed_style(cluster):
   cluster.state.out.leftLaneLine = 20
+  cluster.state.out.leftBlindspot = True
   cluster.model.meta.laneChangeAvailableLeft = True
   assert _lane_values(cluster) == (4, 2)
 
 
-def test_type_check_mode_allows_green_dashed_yellow_line(cluster):
-  cluster.params['LaneLineCheck'] = 1
+def test_yellow_dashed_and_white_solid_use_type_from_first_frame(cluster):
   cluster.state.out.leftLaneLine = 20
+  cluster.state.out.rightLaneLine = 11
   cluster.model.meta.laneChangeAvailableLeft = True
-  assert _lane_values(cluster) == (10, 4)
+  for frame in (0, 5, 100, 200):
+    assert _lane_values(cluster, frame) == (10, 4)
 
 
-@pytest.mark.parametrize('mode,warning_line,blindspot,clear_line,available,expected', [
-  (0, 21, False, 11, True, 6), (0, 21, False, 11, False, 2),
-  (0, 21, False, 10, True, 10), (0, 21, False, 10, False, 8),
-  (0, 11, True, 11, True, 6), (0, 10, True, 10, True, 10),
-  (1, 21, False, 20, True, 10), (1, 11, False, 10, False, 8),
+@pytest.mark.parametrize('warning_line,blindspot,clear_line,available,expected', [
+  (21, False, 15, True, 10), (21, False, 15, False, 8),
+  (21, False, 10, True, 10), (21, False, 10, False, 8),
+  (15, True, 15, False, 8), (10, True, 10, True, 10),
+  (21, False, 20, True, 10), (11, False, 10, False, 8),
 ])
-def test_warning_is_immediate_and_requires_700ms_clear(cluster, mode, warning_line, blindspot, clear_line, available, expected):
-  cluster.params['LaneLineCheck'] = mode
+def test_warning_is_immediate_and_requires_700ms_clear(cluster, warning_line, blindspot, clear_line, available, expected):
   cluster.model.meta.laneChangeAvailableLeft = available
   cluster.state.out.leftLaneLine = clear_line
   assert _lane_values(cluster, 0)[0] == expected
@@ -223,15 +224,15 @@ def test_recurring_warning_restarts_clear_timer(cluster):
 def test_left_and_right_warning_clear_timers_are_independent(cluster):
   cluster.model.meta.laneChangeAvailableLeft = True
   cluster.model.meta.laneChangeAvailableRight = True
-  cluster.state.out.leftLaneLine = 20
+  cluster.state.out.leftLaneLine = 11
   cluster.state.out.rightLaneLine = 21
   assert _lane_values(cluster, 5) == (4, 4)
 
   cluster.state.out.leftLaneLine = 10
   for frame in range(10, 105, 5):
     if frame == 30:
-      cluster.state.out.rightLaneLine = 11
-    assert _lane_values(cluster, frame) == (4 if frame < 80 else 10, 4 if frame < 100 else 6)
+      cluster.state.out.rightLaneLine = 25
+    assert _lane_values(cluster, frame) == (4 if frame < 80 else 10, 4 if frame < 100 else 10)
 
 
 def test_all_warning_sources_must_clear_before_release_timer_starts(cluster):
@@ -284,11 +285,9 @@ def test_warning_clear_delay_expires_into_hidden_lane(cluster):
   assert _lane_values(cluster, 180) == (14, 2)
 
 
-def test_model_availability_and_cluster_colors_follow_warning_and_detection_timers(cluster, monkeypatch):
+def test_model_availability_and_cluster_colors_follow_warning_and_detection_timers(cluster):
   from openpilot.selfdrive.controls.lib import desire_helper
 
-  monkeypatch.setattr(desire_helper, 'Params', lambda: SimpleNamespace(get=lambda *args, **kwargs: 0,
-                                                                      get_bool=lambda *args: False))
   helper = desire_helper.DesireHelper()
   radar = log.RadarState.new_message()
   cluster.state.out.vEgo = 20.

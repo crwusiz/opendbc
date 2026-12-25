@@ -278,13 +278,12 @@ def test_pv5_imperial_limits_are_converted_to_kph(monkeypatch):
 def test_cluster_navigation_icon_uses_native_navigation_availability(monkeypatch, native, external, main, enabled, expected):
   monkeypatch.setattr(hyundaicanfd.SpeedLimiter, 'instance',
                       lambda: SimpleNamespace(recv=lambda: None, get_active=lambda: external))
-  monkeypatch.setattr(hyundaicanfd, 'Params', lambda: SimpleNamespace(get=lambda *args, **kwargs: 0))
-  hyundaicanfd.create_adrv_messages.__dict__.pop('_lane_line_check', None)
   packer = CANPacker('hyundai_canfd_generated')
   definition = packer.dbc.name_to_msg['CCNC_0x161']
   out = structs.CarState(naviAvailable=native)
   out.cruiseState.available = main
   cs = SimpleNamespace(out=out, lfahda_cluster_info=None, cruise_buttons_msg=None, adrv_msg_160=None,
+                       ccnc_display=hyundaicanfd.CcncDisplay(),
                        adrv_msg_1ea=None, ccnc_msg_162=None, ccnc_msg_161={key: 0 for key in definition.sigs}, ccnc_display_updates={0x161},
                        left_lane_line_warning=hyundaicanfd.LaneLineWarning(),
                        right_lane_line_warning=hyundaicanfd.LaneLineWarning(),

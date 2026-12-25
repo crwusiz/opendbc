@@ -20,6 +20,86 @@ BLINK_HOLD_CROSS_JUMP_M = 1.5
 BLINK_HOLD_RELEASE_PROGRESS = 0.6
 CCNC_HDP_ICON_CARS = (CAR.HYUNDAI_IONIQ5_PE, CAR.HYUNDAI_GRANDEUR_GN7, CAR.KIA_EV4)
 
+# Steady background colors observed on the IONIQ 5 PE cluster.
+TRAFFIC_BACKGROUND = {1: 5, 2: 8}  # steady red, steady green
+ENGAGE_POPUP, DISENGAGE_POPUP = 19, 21
+POPUP_FRAMES = round(2.0 / DT_CTRL)
+GREEN_FRAMES = round(2.0 / DT_CTRL)
+CHIME_FRAMES = round(1.0 / DT_CTRL)
+CLUSTER_ALERTS_4 = {
+  "speedTooHigh": 83,
+  **dict.fromkeys(("controlsMismatch", "canError", "canBusMissing", "vehicleSensorsInvalid", "relayMalfunction",
+                   "locationdPermanentError", "paramsdPermanentError"), 147),
+}
+
+
+class CcncDisplay:
+  def __init__(self):
+    self.was_enabled: bool | None = None
+    self.popup_until = 0
+    self.traffic_state = 0
+    self.green_until = 0
+    self.event = ""
+    self.chime_until = 0
+
+  def update(self, frame, enabled, hud):
+    # Use the control clock even when a camera display frame is missing.
+    if self.was_enabled is not None and enabled != self.was_enabled:
+      self.popup_until = frame + POPUP_FRAMES
+    self.was_enabled = enabled
+
+    traffic = hud.trafficState
+    if traffic == 2 and self.traffic_state != 2:
+      self.green_until = frame + GREEN_FRAMES
+    self.traffic_state = traffic
+
+    event = hud.alertType.partition("/")[0]
+    if event == "steerSaturated" and self.event != event:
+      self.chime_until = frame + CHIME_FRAMES
+    self.event = event
+
+  def background(self, frame, out):
+    # Keep the cluster's native hazard and turn signal flashes visible.
+    if out.leftBlinker and out.rightBlinker:
+      return 6
+    if out.leftBlinker or out.rightBlinker:
+      return 4
+    if self.traffic_state == 1 or (self.traffic_state == 2 and frame < self.green_until):
+      return TRAFFIC_BACKGROUND[self.traffic_state]
+    return 1 if self.was_enabled else 3 if out.cruiseState.available else 7
+
+  def apply_alerts(self, values, frame):
+    # Filter only the outgoing copy. Keep the local hands-on and takeover popups.
+    alert2, alert3 = values["ALERTS_2"], values["ALERTS_3"]
+    hands_on = alert2 in (1, 2) or alert3 == 26
+    preserve_sounds = values["ALERTS_1"] != 0 or alert2 in (7, 8, 9, 10, 14, 21)
+    if alert2 in (1, 2, 5, 6, 10, 21, 22):
+      values["DAW_ICON"] = 0
+    if alert2 in (5, 6, 22):
+      values["ALERTS_2"] = 0
+
+    # The four sound channels belong to this camera frame. Never latch a previous chime.
+    if not preserve_sounds:
+      values["SOUNDS_1"] = 0
+      if not hands_on:
+        values["SOUNDS_2"] = 0
+      values["SOUNDS_4"] = 0
+    if alert3 in (3, 4, 17, 19, 20, 27, 28):
+      values["ALERTS_3"] = 0
+      if not preserve_sounds:
+        values["SOUNDS_3"] = 0
+    if values["ALERTS_5"] in (1, 3, 4, 5):
+      values["ALERTS_5"] = 0
+
+    if not values["ALERTS_4"] and self.event in CLUSTER_ALERTS_4:
+      values["ALERTS_4"] = CLUSTER_ALERTS_4[self.event]
+    if frame < self.popup_until and not values["ALERTS_5"]:
+      values["ALERTS_5"] = ENGAGE_POPUP if self.was_enabled else DISENGAGE_POPUP
+    if self.event == "steerSaturated" and not values["ALERTS_3"] and not (preserve_sounds or hands_on):
+      values["ALERTS_3"] = 18  # Check surroundings
+      if frame < self.chime_until and not values["SOUNDS_3"]:
+        values["SOUNDS_4"] = 2  # Double chime
+
 
 class BlinkerHold:
   def __init__(self):
@@ -309,13 +389,18 @@ def create_acc_cancel(packer, CP, CS, CAN):
 
 
 def create_lfahda_cluster(packer, CC, CS, CAN):
-  if CS.lfahda_cluster_info is not None:
-    values = {
-      "HDA_CntrlModSta": 2 if CC.longActive else 0,
-      "HDA_LFA_SymSta": 2 if CC.latActive else 0,
-    }
-  else:
+  stock = CS.lfahda_cluster_info
+  if stock is None:
     return []
+
+  # Preserve camera popups and warning sounds. The packer owns the 20 Hz TX counter.
+  values = {
+    "HDA_CntrlModSta": 2 if CC.longActive else 0,
+    "HDA_LFA_SymSta": 2 if CC.latActive else 0,
+    "HDA_InfoPUDis": stock.get("HDA_InfoPUDis", 0),
+    "HDA_InfoPUDis1": stock.get("HDA_InfoPUDis1", 0),
+    "HDA_LFA_WrnSnd": stock.get("HDA_LFA_WrnSnd", 0),
+  }
   return [packer.make_can_msg("LFAHDA_CLUSTER", CAN.ECAN, values)]
 
 
@@ -466,26 +551,15 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
         values = copy.copy(CS.adrv_msg_160)
         ret.append(packer.make_can_msg("ADRV_0x160", CAN.ECAN, values))
 
-    if ccnc and CS.ccnc_msg_161 is not None and (frame % 100 == 0 or not hasattr(create_adrv_messages, '_lane_line_check')):
-      create_adrv_messages._lane_line_check = Params().get("LaneLineCheck", return_default=True) or 0
+    if ccnc and CS.ccnc_msg_161 is not None:
+      CS.ccnc_display.update(frame, cruise_enabled, hud)
     if ccnc and CS.ccnc_msg_161 is not None and 0x161 in CS.ccnc_display_updates:
-      lane_line_check = create_adrv_messages._lane_line_check
-
-      background = 1 if cruise_enabled else 3 if main_enabled else 7
-      # These background codes let the cluster handle flashing.
-      if CS.out.leftBlinker and CS.out.rightBlinker:
-        background = 6
-      elif CS.out.leftBlinker or CS.out.rightBlinker:
-        background = 4
-
       lane_highlight = 0
       if lat_active:
         lane_highlight = 4 if hud.leftLaneDepart or hud.rightLaneDepart else 3 if hdp_active else 1
 
       values = copy.copy(CS.ccnc_msg_161)
-      # Keep the stock hands-on indication and its sound together, including
-      # a silent first stage. Never synthesize or latch a chime on a later frame.
-      hands_on_warning = values.get("ALERTS_2") in (1, 2) or values.get("ALERTS_3") == 26
+      CS.ccnc_display.apply_alerts(values, frame)
       values |= {
         "SETSPEED": 6 if hdp_active else 3 if main_enabled else 0,
         "SETSPEED_HUD": 5 if hdp_active else 2 if cruise_enabled else 1,
@@ -499,7 +573,7 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
         "TARGET": 1 if cruise_enabled else 0,
         "TARGET_DISTANCE": int(hud.leadDistance),
 
-        "BACKGROUND": background,
+        "BACKGROUND": CS.ccnc_display.background(frame, CS.out),
         "LANE_HIGHLIGHT": lane_highlight,
         "LANE_HIGHLIGHT_DISTANCE": 50.0 if lane_highlight else 0.0,
         "CENTERLINE": 1 if HDA_CntrlModSta > 0 else 0, #lat_active else 0,
@@ -510,31 +584,18 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
         "LFA_ICON": 5 if hdp_active else 2 if lat_active else 1,
         "LKA_ICON": 4 if lat_active else 3,
         "FCA_ALT_ICON": 0,
-        "DAW_ICON": 0,
 
         "LCA_LEFT_ARROW": 2 if CS.out.leftBlinker else 0,
         "LCA_RIGHT_ARROW": 2 if CS.out.rightBlinker else 0,
 
         "LCA_LEFT_ICON": 1 if CS.out.leftBlindspot else 2,
         "LCA_RIGHT_ICON": 1 if CS.out.rightBlindspot else 2,
-
-        "SOUNDS_2": values.get("SOUNDS_2", 0) if hands_on_warning else 0,
       }
 
       if md is not None:
         desire_raw = md.meta.desire.raw
         values["LANE_LEFT"] = 1 if desire_raw in (1, 3) else 0
         values["LANE_RIGHT"] = 1 if desire_raw in (2, 4) else 0
-
-      alerts_disable_map = {
-        "ALERTS_2": [5],
-        "ALERTS_3": [17],
-        "ALERTS_5": [1, 4, 5],
-      }
-
-      for key, reset_values in alerts_disable_map.items():
-        if values.get(key) in reset_values:
-          values[key] = 0
 
       _make_ccnc_values(
         values, CS, lat_active, frame, hud,
@@ -547,12 +608,9 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
       values["LANELINE_CURVATURE"] = (min(abs(curvature), 15) + (-1 if curvature < 0 else 0)) if lat_active else 0
       values["LANELINE_CURVATURE_DIRECTION"] = 1 if curvature < 0 and lat_active else 0
 
-      if lane_line_check >= 1:
-        lane_line_warn_left = CS.out.leftLaneLine > 0 and CS.out.leftLaneLine % 10 not in (0, 5)
-        lane_line_warn_right = CS.out.rightLaneLine > 0 and CS.out.rightLaneLine % 10 not in (0, 5)
-      else:
-        lane_line_warn_left = CS.out.leftLaneLine // 10 == 2
-        lane_line_warn_right = CS.out.rightLaneLine // 10 == 2
+      # Use the detected marking type regardless of line color. Types 0 and 5 are dashed.
+      lane_line_warn_left = CS.out.leftLaneLine > 0 and CS.out.leftLaneLine % 10 not in (0, 5)
+      lane_line_warn_right = CS.out.rightLaneLine > 0 and CS.out.rightLaneLine % 10 not in (0, 5)
 
       lane_line_warn_left = CS.left_lane_line_warning.update(lane_line_warn_left or CS.out.leftBlindspot, frame)
       lane_line_warn_right = CS.right_lane_line_warning.update(lane_line_warn_right or CS.out.rightBlindspot, frame)

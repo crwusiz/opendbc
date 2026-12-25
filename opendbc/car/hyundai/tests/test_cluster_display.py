@@ -13,10 +13,6 @@ def cluster(monkeypatch):
   navigation = SimpleNamespace(active=False)
   monkeypatch.setattr(hyundaicanfd.SpeedLimiter, 'instance',
                       lambda: SimpleNamespace(recv=lambda: None, get_active=lambda: navigation.active))
-  monkeypatch.setattr(hyundaicanfd, 'Params', lambda: SimpleNamespace(get=lambda *args, **kwargs: 0))
-  for name in ('_gap_bars', '_gap_popup_until', '_lane_line_check'):
-    monkeypatch.setattr(hyundaicanfd.create_adrv_messages, name, None, raising=False)
-    monkeypatch.delattr(hyundaicanfd.create_adrv_messages, name)
 
   packer = CANPacker('hyundai_canfd_generated')
   definition = packer.dbc.name_to_msg['CCNC_0x161']
@@ -25,6 +21,7 @@ def cluster(monkeypatch):
   out = structs.CarState()
   out.cruiseState.available = True
   state = SimpleNamespace(out=out, ccnc_msg_161=stock, ccnc_msg_162=None, ccnc_display_updates=set(), adrv_msg_160=None,
+                          ccnc_display=hyundaicanfd.CcncDisplay(),
                           adrv_msg_1ea=None, lfahda_cluster_info=None, cruise_buttons_msg=None,
                           leftLnPosition=1.7, rightLnPosition=1.7, leftLnQualStat=2, rightLnQualStat=2,
                           left_lane_line_warning=hyundaicanfd.LaneLineWarning(),
@@ -38,7 +35,7 @@ def cluster(monkeypatch):
     return hyundaicanfd.create_adrv_messages(packer, cp, control, state, None,
                                             SimpleNamespace(ECAN=0, CAM=2), frame, 80, control.hudControl)
 
-  def emit(frame=5):
+  def emit(frame=5, expected_alerts=(11, 18)):
     original = stock.copy()
     state.ccnc_display_updates = {0x161}
     messages = emit_messages(frame)
@@ -48,7 +45,7 @@ def cluster(monkeypatch):
     assert stock == original
     values = {key: sig.get_raw_value(data) * sig.factor + sig.offset for key, sig in definition.sigs.items()}
     assert values['CHECKSUM'] == hyundaicanfd.hkg_can_fd_checksum(address, None, bytearray(data))
-    assert (values['ALERTS_1'], values['ALERTS_3']) == (11, 18)
+    assert (values['ALERTS_1'], values['ALERTS_3']) == expected_alerts
     return values
 
   return SimpleNamespace(emit=emit, emit_messages=emit_messages, navigation=navigation, control=control, state=state, cp=cp)
@@ -138,6 +135,125 @@ def test_stock_hands_on_stages_keep_counter_and_chime_until_clear(cluster):
     assert ((raw >> 134) & 31, (raw >> 164) & 15) == (alert, sound)
     assert int.from_bytes(data[:2], 'little') == hyundaicanfd.hkg_can_fd_checksum(address, None, bytearray(data))
     assert stock == original and not cluster.emit_messages(frame)
+
+
+@pytest.mark.parametrize('alert2', [0, 1, 2, 5, 6, 7, 8, 9, 10, 12, 14, 21, 22])
+def test_ccnc_sounds_and_daw_follow_camera_alerts(cluster, alert2):
+  stock = cluster.state.ccnc_msg_161
+  stock.update(ALERTS_1=0, ALERTS_2=alert2, ALERTS_3=17, DAW_ICON=1, SOUNDS_1=6, SOUNDS_2=3, SOUNDS_3=5, SOUNDS_4=2)
+  values = cluster.emit(expected_alerts=(0, 0))
+  assert values['ALERTS_2'] == (0 if alert2 in (5, 6, 22) else alert2)
+  assert values['DAW_ICON'] == (0 if alert2 in (1, 2, 5, 6, 10, 21, 22) else 1)
+  sounds = tuple(values[f'SOUNDS_{i}'] for i in range(1, 5))
+  if alert2 in (7, 8, 9, 10, 14, 21):
+    assert sounds == (6, 3, 5, 2)
+  elif alert2 in (1, 2):
+    assert sounds == (0, 3, 0, 0)
+  else:
+    assert sounds == (0, 0, 0, 0)
+
+
+@pytest.mark.parametrize('alert3', [0, 3, 4, 7, 10, 13, 14, 17, 18, 19, 20, 26, 27, 28])
+def test_ccnc_sound_3_tracks_the_local_popup_filter(cluster, alert3):
+  cluster.state.ccnc_msg_161.update(ALERTS_1=0, ALERTS_3=alert3, SOUNDS_2=3, SOUNDS_3=5)
+  filtered = alert3 in (3, 4, 17, 19, 20, 27, 28)
+  values = cluster.emit(expected_alerts=(0, 0 if filtered else alert3))
+  assert values['SOUNDS_3'] == (0 if filtered else 5)
+  assert values['SOUNDS_2'] == (3 if alert3 == 26 else 0)
+
+
+def test_ccnc_emergency_keeps_camera_sound_requests(cluster):
+  cluster.state.ccnc_msg_161.update(SOUNDS_1=6, SOUNDS_2=3, SOUNDS_3=5, SOUNDS_4=2)
+  values = cluster.emit()
+  assert tuple(values[f'SOUNDS_{i}'] for i in range(1, 5)) == (6, 3, 5, 2)
+
+
+@pytest.mark.parametrize('event,expected', [
+  ('speedTooHigh/warning', 83), ('canError/immediateDisable', 147), ('canBusMissing/noEntry', 147),
+  ('controlsMismatch/immediateDisable', 147), ('vehicleSensorsInvalid/noEntry', 147),
+  ('relayMalfunction/permanent', 147), ('locationdPermanentError', 147), ('paramsdPermanentError', 147),
+  ('reverseGear/userDisable', 0), ('', 0),
+])
+def test_ccnc_alerts_4_use_only_empty_stock_field_and_clear(cluster, event, expected):
+  cluster.control.hudControl.alertType = event
+  assert cluster.emit(5)['ALERTS_4'] == expected
+  cluster.state.ccnc_msg_161['ALERTS_4'] = 176
+  assert cluster.emit(10)['ALERTS_4'] == 176
+  cluster.state.ccnc_msg_161['ALERTS_4'] = 0
+  cluster.control.hudControl.alertType = ''
+  assert cluster.emit(15)['ALERTS_4'] == 0
+
+
+def test_ccnc_engage_popup_is_timed_from_transition_and_preserves_stock(cluster):
+  cluster.control.enabled = False
+  assert cluster.emit(0)['ALERTS_5'] == 0
+  cluster.control.enabled = True
+  assert cluster.emit_messages(10) == []  # No fresh camera frame.
+  assert cluster.emit(15)['ALERTS_5'] == 19
+  cluster.state.ccnc_msg_161['ALERTS_5'] = 11
+  assert cluster.emit(20)['ALERTS_5'] == 11
+  cluster.state.ccnc_msg_161['ALERTS_5'] = 0
+  assert cluster.emit(209)['ALERTS_5'] == 19
+  assert cluster.emit(210)['ALERTS_5'] == 0
+  cluster.control.enabled = False
+  assert cluster.emit(215)['ALERTS_5'] == 21
+  assert cluster.emit(414)['ALERTS_5'] == 21
+  assert cluster.emit(415)['ALERTS_5'] == 0
+  cluster.control.enabled = True
+  assert cluster.emit(420)['ALERTS_5'] == 19
+  cluster.control.enabled = False
+  assert cluster.emit(425)['ALERTS_5'] == 21
+  cluster.state.ccnc_display = hyundaicanfd.CcncDisplay()
+  assert cluster.emit(0)['ALERTS_5'] == 0
+
+
+def test_ccnc_steer_saturated_chime_expires_and_respects_stock_warnings(cluster):
+  stock = cluster.state.ccnc_msg_161
+  stock.update(ALERTS_1=0, ALERTS_3=0)
+  cluster.control.hudControl.alertType = 'steerSaturated/warning'
+  assert cluster.emit(5, (0, 18))['SOUNDS_4'] == 2
+  assert cluster.emit(104, (0, 18))['SOUNDS_4'] == 2
+  assert cluster.emit(105, (0, 18))['SOUNDS_4'] == 0
+  cluster.control.hudControl.alertType = ''
+  assert cluster.emit(110, (0, 0))['SOUNDS_4'] == 0
+  cluster.control.hudControl.alertType = 'steerSaturated/warning'
+  stock['ALERTS_2'] = 1
+  assert cluster.emit(115, (0, 0))['SOUNDS_4'] == 0
+  stock.update(ALERTS_2=0, ALERTS_3=26, SOUNDS_2=3)
+  values = cluster.emit(120, (0, 26))
+  assert (values['SOUNDS_2'], values['SOUNDS_4']) == (3, 0)
+  stock.update(ALERTS_3=0, SOUNDS_2=0, SOUNDS_3=5)
+  assert cluster.emit(125, (0, 18))['SOUNDS_4'] == 0
+  stock.update(ALERTS_1=11, SOUNDS_3=0)
+  assert cluster.emit(130, (11, 0))['SOUNDS_4'] == 0
+
+
+def test_ccnc_traffic_background_applies_from_first_frame_and_uses_control_clock(cluster):
+  hud = cluster.control.hudControl
+  hud.trafficState = 1
+  assert cluster.emit(0)['BACKGROUND'] == 5
+  assert cluster.emit(100)['BACKGROUND'] == 5
+  assert cluster.emit(405)['BACKGROUND'] == 5
+  hud.trafficState = 2
+  assert cluster.emit_messages(410) == []
+  assert cluster.emit(415)['BACKGROUND'] == 8
+  assert cluster.emit(609)['BACKGROUND'] == 8
+  assert cluster.emit(610)['BACKGROUND'] == 1
+  hud.trafficState = 0
+  assert cluster.emit(615)['BACKGROUND'] == 1
+  hud.trafficState = 2
+  assert cluster.emit(620)['BACKGROUND'] == 8
+  cluster.state.out.leftBlinker = True
+  assert cluster.emit(625)['BACKGROUND'] == 4
+  cluster.state.out.rightBlinker = True
+  assert cluster.emit(630)['BACKGROUND'] == 6
+  cluster.state.out.leftBlinker = cluster.state.out.rightBlinker = False
+  hud.trafficState = 99
+  assert cluster.emit(635)['BACKGROUND'] == 1
+  hud.trafficState = 1
+  assert cluster.emit(640)['BACKGROUND'] == 5
+  hud.trafficState = 0
+  assert cluster.emit(740)['BACKGROUND'] == 1
 
 
 @pytest.mark.parametrize('car', [CAR.HYUNDAI_IONIQ5_PE, CAR.HYUNDAI_GRANDEUR_GN7, CAR.KIA_EV4])

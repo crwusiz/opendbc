@@ -468,6 +468,8 @@ struct CarControl {
     leadRelSpeed @12: Float32;
     leadRadar @13: Int16;
     suppressBlinkerHold @14 :Bool;  # The APRK/SPAS session owns the indicators.
+    alertType @15 :Text;  # selfdriveState alert, formatted as eventName/eventType
+    trafficState @16 :Int32;  # longitudinalPlan model motion: 0=off, 1=stopping, 2=starting
 
     enum VisualAlert {
       # these are the choices from the Honda

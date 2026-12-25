@@ -6,7 +6,7 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai.canfd_signals import BLINKER_MESSAGES, BlinkerStalk, blinker_lamps, fresh_values
-from opendbc.car.hyundai.hyundaicanfd import BlinkerHold, CanBus, LaneLineVisibility, LaneLineWarning
+from opendbc.car.hyundai.hyundaicanfd import BlinkerHold, CanBus, CcncDisplay, LaneLineVisibility, LaneLineWarning
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams, HyundaiExFlags
 from opendbc.car.interfaces import CarStateBase
 
@@ -90,6 +90,7 @@ class CarState(CarStateBase):
     self.ccnc_msg_161 = None
     self.ccnc_msg_162 = None
     self.ccnc_display_updates: set[int] = set()
+    self.ccnc_display = CcncDisplay()
     self.left_lane_line_warning = LaneLineWarning()
     self.right_lane_line_warning = LaneLineWarning()
     self.left_lane_line_visibility = LaneLineVisibility()
@@ -455,6 +456,9 @@ class CarState(CarStateBase):
         self.hod_info = cp.vl["HANDS_ON_DETECTION"]
 
     self.lfahda_cluster_info = cp_cam.vl["LFAHDA_CLUSTER"] if self.has_lfahda_cluster else None
+    if self.lfahda_cluster_info is not None and fresh_values(cp_cam, "LFAHDA_CLUSTER", "HDA_InfoPUDis", CCNC_ICON_MAX_AGE_NS) is None:
+      # Keep updating the status icons without replaying a stale popup or chime.
+      self.lfahda_cluster_info = self.lfahda_cluster_info | {"HDA_InfoPUDis": 0, "HDA_InfoPUDis1": 0, "HDA_LFA_WrnSnd": 0}
     self.DistanceGapSet = cp_cam.vl["SCC_CONTROL"]["DistanceGapSet"]
 
     if self.CP.exFlags & HyundaiExFlags.CCNC.value:

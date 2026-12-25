@@ -1,11 +1,14 @@
-import numpy as np
+import copy
 from math import isfinite
+from types import SimpleNamespace
+
+import numpy as np
+
 from opendbc.car import CanBusBase, DT_CTRL
 from opendbc.car.crc import CRC16_XMODEM
 from opendbc.car.hyundai.values import CAR, Buttons, HyundaiFlags, HyundaiExFlags
 from opendbc.car.hyundai.navi_state import NAVI
 
-import copy
 from openpilot.cereal import log
 from openpilot.common.params import Params
 from openpilot.selfdrive.addon.navi_controller import SpeedLimiter
@@ -14,23 +17,86 @@ LaneChangeState = log.LaneChangeState
 LaneChangeDirection = log.LaneChangeDirection
 TurnDirection = log.Desire
 
-LANE_LINE_UNSEEN = 14  # Ordinary absence; 1 remains the off phase of a departure warning.
-BLINK_HOLD_CROSS_NEAR_M = 1.0
-BLINK_HOLD_CROSS_JUMP_M = 1.5
-BLINK_HOLD_RELEASE_PROGRESS = 0.6
-CCNC_HDP_ICON_CARS = (CAR.HYUNDAI_IONIQ5_PE, CAR.HYUNDAI_GRANDEUR_GN7, CAR.KIA_EV4)
+BLINK_HOLD = SimpleNamespace(
+  cross_near_m=1.0,
+  cross_jump_m=1.5,
+  release_progress=0.6,
+)
 
-# Steady background colors observed on the IONIQ 5 PE cluster.
-TRAFFIC_BACKGROUND = {1: 5, 2: 8}  # steady red, steady green
-ENGAGE_POPUP, DISENGAGE_POPUP = 19, 21
-POPUP_FRAMES = round(2.0 / DT_CTRL)
-GREEN_FRAMES = round(2.0 / DT_CTRL)
-CHIME_FRAMES = round(1.0 / DT_CTRL)
-CLUSTER_ALERTS_4 = {
-  "speedTooHigh": 83,
-  **dict.fromkeys(("controlsMismatch", "canError", "canBusMissing", "vehicleSensorsInvalid", "relayMalfunction",
-                   "locationdPermanentError", "paramsdPermanentError"), 147),
-}
+LANE_LINE = SimpleNamespace(
+  valid_colors=(1, 2, 3),
+  color_factor=10,
+  dashed_types=(0, 5),
+  hide_frames=round(1.0 / DT_CTRL),
+  hide_probability=float(np.float32(0.08)),
+  show_probability=float(np.float32(0.12)),
+  clear_frames=round(0.7 / DT_CTRL),
+  flash_frames=50,
+  unseen=14,  # Ordinary absence, distinct from the off phase of a departure warning.
+  departure_off=1,
+  warning=4,
+  dashed=8,
+  dashed_available=10,
+  solid=2,
+  solid_available=6,
+  curvature_step_deg=3,
+  max_curvature=15,
+)
+
+LANE_POSITION = SimpleNamespace(
+  center=15,
+  span=30,
+  half_width_m=1.7,
+  valid_quality=(2, 3),
+  invalid_position_m=2.0248375,
+)
+
+CCNC = SimpleNamespace(
+  display_addr=0x161,
+  radar_addr=0x162,
+  hdp_icon_cars=(CAR.HYUNDAI_IONIQ5_PE, CAR.HYUNDAI_GRANDEUR_GN7, CAR.KIA_EV4),
+)
+
+BACKGROUND = SimpleNamespace(
+  traffic={1: 5, 2: 8},  # Steady red and green observed on the IONIQ 5 PE cluster.
+  green_frames=round(2.0 / DT_CTRL),
+  hazard=6,
+  turn_signal=4,
+  enabled=1,
+  available=3,
+  off=7,
+)
+
+ALERT = SimpleNamespace(
+  engage_popup=19,
+  disengage_popup=21,
+  popup_frames=round(2.0 / DT_CTRL),
+  chime_frames=round(1.0 / DT_CTRL),
+  hands_on_2=(1, 2),
+  hands_on_3=26,
+  preserve_sounds_2=(7, 8, 9, 10, 14, 21),
+  hide_daw_2=(1, 2, 5, 6, 10, 21, 22),
+  suppress_2=(5, 6, 22),
+  suppress_3=(3, 4, 17, 19, 20, 27, 28),
+  suppress_5=(1, 3, 4, 5),
+  events_4={
+    "speedTooHigh": 83,
+    **dict.fromkeys(("controlsMismatch", "canError", "canBusMissing", "vehicleSensorsInvalid", "relayMalfunction",
+                     "locationdPermanentError", "paramsdPermanentError"), 147),
+  },
+  check_surroundings=18,
+  double_chime=2,
+)
+
+RADAR = SimpleNamespace(
+  sensors={"ff": "FF", "lf": "LF", "rf": "RF", "lr": "LR", "rr": "RR"},
+  blink_pairs=(("LR_DETECT", "LR_DETECT_DISTANCE"), ("RR_DETECT", "RR_DETECT_DISTANCE")),
+  display_distance_m=30.0,
+  min_distance_m=14.0,
+  max_interval_frames=100,
+  gray_car=3,
+  white_car=4,
+)
 
 
 class CcncDisplay:
@@ -45,37 +111,39 @@ class CcncDisplay:
   def update(self, frame, enabled, hud):
     # Use the control clock even when a camera display frame is missing.
     if self.was_enabled is not None and enabled != self.was_enabled:
-      self.popup_until = frame + POPUP_FRAMES
+      self.popup_until = frame + ALERT.popup_frames
     self.was_enabled = enabled
 
     traffic = hud.trafficState
     if traffic == 2 and self.traffic_state != 2:
-      self.green_until = frame + GREEN_FRAMES
+      self.green_until = frame + BACKGROUND.green_frames
     self.traffic_state = traffic
 
     event = hud.alertType.partition("/")[0]
     if event == "steerSaturated" and self.event != event:
-      self.chime_until = frame + CHIME_FRAMES
+      self.chime_until = frame + ALERT.chime_frames
     self.event = event
 
   def background(self, frame, out):
     # Keep the cluster's native hazard and turn signal flashes visible.
     if out.leftBlinker and out.rightBlinker:
-      return 6
+      return BACKGROUND.hazard
     if out.leftBlinker or out.rightBlinker:
-      return 4
+      return BACKGROUND.turn_signal
     if self.traffic_state == 1 or (self.traffic_state == 2 and frame < self.green_until):
-      return TRAFFIC_BACKGROUND[self.traffic_state]
-    return 1 if self.was_enabled else 3 if out.cruiseState.available else 7
+      return BACKGROUND.traffic[self.traffic_state]
+    if self.was_enabled:
+      return BACKGROUND.enabled
+    return BACKGROUND.available if out.cruiseState.available else BACKGROUND.off
 
   def apply_alerts(self, values, frame):
     # Filter only the outgoing copy. Keep the local hands-on and takeover popups.
     alert2, alert3 = values["ALERTS_2"], values["ALERTS_3"]
-    hands_on = alert2 in (1, 2) or alert3 == 26
-    preserve_sounds = values["ALERTS_1"] != 0 or alert2 in (7, 8, 9, 10, 14, 21)
-    if alert2 in (1, 2, 5, 6, 10, 21, 22):
+    hands_on = alert2 in ALERT.hands_on_2 or alert3 == ALERT.hands_on_3
+    preserve_sounds = values["ALERTS_1"] != 0 or alert2 in ALERT.preserve_sounds_2
+    if alert2 in ALERT.hide_daw_2:
       values["DAW_ICON"] = 0
-    if alert2 in (5, 6, 22):
+    if alert2 in ALERT.suppress_2:
       values["ALERTS_2"] = 0
 
     # The four sound channels belong to this camera frame. Never latch a previous chime.
@@ -84,21 +152,21 @@ class CcncDisplay:
       if not hands_on:
         values["SOUNDS_2"] = 0
       values["SOUNDS_4"] = 0
-    if alert3 in (3, 4, 17, 19, 20, 27, 28):
+    if alert3 in ALERT.suppress_3:
       values["ALERTS_3"] = 0
       if not preserve_sounds:
         values["SOUNDS_3"] = 0
-    if values["ALERTS_5"] in (1, 3, 4, 5):
+    if values["ALERTS_5"] in ALERT.suppress_5:
       values["ALERTS_5"] = 0
 
-    if not values["ALERTS_4"] and self.event in CLUSTER_ALERTS_4:
-      values["ALERTS_4"] = CLUSTER_ALERTS_4[self.event]
+    if not values["ALERTS_4"] and self.event in ALERT.events_4:
+      values["ALERTS_4"] = ALERT.events_4[self.event]
     if frame < self.popup_until and not values["ALERTS_5"]:
-      values["ALERTS_5"] = ENGAGE_POPUP if self.was_enabled else DISENGAGE_POPUP
+      values["ALERTS_5"] = ALERT.engage_popup if self.was_enabled else ALERT.disengage_popup
     if self.event == "steerSaturated" and not values["ALERTS_3"] and not (preserve_sounds or hands_on):
-      values["ALERTS_3"] = 18  # Check surroundings
+      values["ALERTS_3"] = ALERT.check_surroundings
       if frame < self.chime_until and not values["SOUNDS_3"]:
-        values["SOUNDS_4"] = 2  # Double chime
+        values["SOUNDS_4"] = ALERT.double_chime
 
 
 class BlinkerHold:
@@ -128,20 +196,16 @@ class BlinkerHold:
     # The model can relabel the crossed line over several frames. Compare
     # with the closest approach to spot that change.
     self.closest_line = min(self.closest_line, target_distance)
-    if self.closest_line < BLINK_HOLD_CROSS_NEAR_M and target_distance - self.closest_line > BLINK_HOLD_CROSS_JUMP_M:
+    if self.closest_line < BLINK_HOLD.cross_near_m and target_distance - self.closest_line > BLINK_HOLD.cross_jump_m:
       self.crossed = True
     lane_width = target_distance + other_distance
-    if self.crossed and lane_width > 0 and other_distance >= (BLINK_HOLD_RELEASE_PROGRESS - 0.5) * lane_width:
+    if self.crossed and lane_width > 0 and other_distance >= (BLINK_HOLD.release_progress - 0.5) * lane_width:
       self.released = True
       return 0
     return desire
 
 
 class LaneLineVisibility:
-  HIDE_FRAMES = round(1.0 / DT_CTRL)
-  HIDE_PROBABILITY = float(np.float32(0.08))
-  SHOW_PROBABILITY = float(np.float32(0.12))
-
   def __init__(self):
     self.hidden = False
     self.low_since: int | None = None
@@ -151,20 +215,18 @@ class LaneLineVisibility:
       return lane_line > 0
     if not isfinite(probability) or not 0.0 <= probability <= 1.0:
       self.hidden, self.low_since = True, None
-    elif probability >= self.SHOW_PROBABILITY:
+    elif probability >= LANE_LINE.show_probability:
       self.hidden, self.low_since = False, None
-    elif probability < self.HIDE_PROBABILITY:
+    elif probability < LANE_LINE.hide_probability:
       if self.low_since is None:
         self.low_since = frame
-      self.hidden = self.hidden or frame - self.low_since >= self.HIDE_FRAMES
+      self.hidden = self.hidden or frame - self.low_since >= LANE_LINE.hide_frames
     else:
       self.low_since = None
     return not self.hidden
 
 
 class LaneLineWarning:
-  CLEAR_FRAMES = round(0.7 / DT_CTRL)
-
   def __init__(self):
     self.active = False
     self.clear_start_frame: int | None = None
@@ -177,7 +239,7 @@ class LaneLineWarning:
     elif self.active:
       if self.clear_start_frame is None:
         self.clear_start_frame = frame
-      if frame - self.clear_start_frame >= self.CLEAR_FRAMES:
+      if frame - self.clear_start_frame >= LANE_LINE.clear_frames:
         self.active = False
         self.clear_start_frame = None
     return self.active
@@ -553,7 +615,7 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
 
     if ccnc and CS.ccnc_msg_161 is not None:
       CS.ccnc_display.update(frame, cruise_enabled, hud)
-    if ccnc and CS.ccnc_msg_161 is not None and 0x161 in CS.ccnc_display_updates:
+    if ccnc and CS.ccnc_msg_161 is not None and CCNC.display_addr in CS.ccnc_display_updates:
       lane_highlight = 0
       if lat_active:
         lane_highlight = 4 if hud.leftLaneDepart or hud.rightLaneDepart else 3 if hdp_active else 1
@@ -604,13 +666,9 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
         desire=0
       )
 
-      curvature = round(CS.out.steeringAngleDeg / 3)
-      values["LANELINE_CURVATURE"] = (min(abs(curvature), 15) + (-1 if curvature < 0 else 0)) if lat_active else 0
-      values["LANELINE_CURVATURE_DIRECTION"] = 1 if curvature < 0 and lat_active else 0
-
       # Use the detected marking type regardless of line color. Types 0 and 5 are dashed.
-      lane_line_warn_left = CS.out.leftLaneLine > 0 and CS.out.leftLaneLine % 10 not in (0, 5)
-      lane_line_warn_right = CS.out.rightLaneLine > 0 and CS.out.rightLaneLine % 10 not in (0, 5)
+      lane_line_warn_left = CS.out.leftLaneLine > 0 and CS.out.leftLaneLine % LANE_LINE.color_factor not in LANE_LINE.dashed_types
+      lane_line_warn_right = CS.out.rightLaneLine > 0 and CS.out.rightLaneLine % LANE_LINE.color_factor not in LANE_LINE.dashed_types
 
       lane_line_warn_left = CS.left_lane_line_warning.update(lane_line_warn_left or CS.out.leftBlindspot, frame)
       lane_line_warn_right = CS.right_lane_line_warning.update(lane_line_warn_right or CS.out.rightBlindspot, frame)
@@ -632,45 +690,14 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
       )
 
       if lat_active and (CS.out.leftBlinker or CS.out.rightBlinker):
-        left_lane_raw, right_lane_raw = CS.leftLnPosition, CS.rightLnPosition
-
-        scale_per_m = 15 / 1.7
-        left_lane = abs(int(round(15 + (left_lane_raw - 1.7) * scale_per_m)))
-        right_lane = abs(int(round(15 + (right_lane_raw - 1.7) * scale_per_m)))
-
-        if CS.leftLnQualStat not in (2, 3):
-          left_lane = 0
-        if CS.rightLnQualStat not in (2, 3):
-          right_lane = 0
-
-        if left_lane_raw == -2.0248375:
-          left_lane = 30 - right_lane
-        if right_lane_raw == 2.0248375:
-          right_lane = 30 - left_lane
-
-        if left_lane_raw == right_lane_raw == 0:
-          left_lane = right_lane = 15
-        elif left_lane_raw == 0:
-          left_lane = 30 - right_lane
-        elif right_lane_raw == 0:
-          right_lane = 30 - left_lane
-
-        total = left_lane + right_lane
-        if total == 0:
-          left_lane = right_lane = 15
-        else:
-          left_lane = round((left_lane / total) * 30)
-          right_lane = 30 - left_lane
-
-        values["LANELINE_LEFT_POSITION"] = left_lane
-        values["LANELINE_RIGHT_POSITION"] = right_lane
+        _apply_lane_positions(values, CS)
 
       ret.append(packer.make_can_msg("CCNC_0x161", CAN.ECAN, values))
-      CS.ccnc_display_updates.remove(0x161)
+      CS.ccnc_display_updates.remove(CCNC.display_addr)
 
-    if ccnc and CS.ccnc_msg_162 is not None and 0x162 in CS.ccnc_display_updates:
+    if ccnc and CS.ccnc_msg_162 is not None and CCNC.radar_addr in CS.ccnc_display_updates:
       values = copy.copy(CS.ccnc_msg_162)
-      if CP.carFingerprint in CCNC_HDP_ICON_CARS and (cruise_enabled or lat_active):
+      if CP.carFingerprint in CCNC.hdp_icon_cars and (cruise_enabled or lat_active):
         values["HDP_ICON"] = 1
 
       _make_ccnc_values(
@@ -678,16 +705,14 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
         lane_line=False,
         corner_radar=True,
         desire=0,
-        blink_pairs=[('LR_DETECT', 'LR_DETECT_DISTANCE'),
-                     ('RR_DETECT', 'RR_DETECT_DISTANCE')],
-        blink_t=1.0
+        blink_pairs=RADAR.blink_pairs,
       )
 
       if hud.leftLaneDepart or hud.rightLaneDepart:
         values["VIBRATE"] = 1
 
       ret.append(packer.make_can_msg("CCNC_0x162", CAN.ECAN, values))
-      CS.ccnc_display_updates.remove(0x162)
+      CS.ccnc_display_updates.remove(CCNC.radar_addr)
 
     if frame % 5 == 0 and CS.adrv_msg_1ea is not None:
       values = copy.copy(CS.adrv_msg_1ea)
@@ -703,9 +728,7 @@ def create_adrv_messages(packer, CP, CC, CS, md, CAN, frame, set_speed, hud):
         lane_line=True,
         corner_radar=True,
         desire=desire,
-        blink_pairs=[('LR_DETECT', 'LR_DETECT_DISTANCE'),
-                     ('RR_DETECT', 'RR_DETECT_DISTANCE')],
-        blink_t=1.0
+        blink_pairs=RADAR.blink_pairs,
       )
 
       ret.append(packer.make_can_msg("ADRV_0x1ea", CAN.ECAN, values))
@@ -800,15 +823,42 @@ def hyundai_crc8(data: bytes) -> int:
 def _clip_int(x, lo, hi):
   return lo if x < lo else hi if x > hi else int(x)
 
+
+def _lane_position_units(position_m: float, quality: int, invalid_m: float) -> int | None:
+  # A real line near the car can round to zero. Keep it distinct from missing input.
+  if quality not in LANE_POSITION.valid_quality or position_m in (0.0, invalid_m) or not isfinite(position_m):
+    return None
+  return round(abs(position_m) * (LANE_POSITION.center / LANE_POSITION.half_width_m))
+
+
+def _apply_lane_positions(values, CS):
+  left = _lane_position_units(CS.leftLnPosition, CS.leftLnQualStat, -LANE_POSITION.invalid_position_m)
+  right = _lane_position_units(CS.rightLnPosition, CS.rightLnQualStat, LANE_POSITION.invalid_position_m)
+
+  if left is not None and right is not None:
+    total = left + right
+    if total == 0:
+      return
+    left = round(left / total * LANE_POSITION.span)
+  elif right is not None:
+    left = LANE_POSITION.span - right
+
+  # Keep the camera's original pair if neither line gives a usable position.
+  if left is None or not 0 <= left <= LANE_POSITION.span:
+    return
+  values["LANELINE_LEFT_POSITION"] = left
+  values["LANELINE_RIGHT_POSITION"] = LANE_POSITION.span - left
+
+
 def _apply_lane_desire(values, desire):
   if desire == 1:  # 좌회전
     values['LANE_CHANGING'] = 1
-    values["LANELINE_CURVATURE"] = 15
+    values["LANELINE_CURVATURE"] = LANE_LINE.max_curvature
     values["LANELINE_CURVATURE_DIRECTION"] = 0
 
   elif desire == 2:  # 우회전
     values['LANE_CHANGING'] = 2
-    values["LANELINE_CURVATURE"] = 15
+    values["LANELINE_CURVATURE"] = LANE_LINE.max_curvature
     values["LANELINE_CURVATURE_DIRECTION"] = 1
 
   elif desire == 3:  # 좌차선변경
@@ -817,7 +867,8 @@ def _apply_lane_desire(values, desire):
   elif desire == 4:  # 우차선변경
     values['LANE_CHANGING'] = 4
 
-def _apply_radar_blink(values, radar_pairs, frame, *, disp_dist=30.0, min_dist=14.0, max_interval=100, t=1.0):
+def _apply_radar_blink(values, radar_pairs, frame, *, disp_dist=RADAR.display_distance_m, min_dist=RADAR.min_distance_m,
+                       max_interval=RADAR.max_interval_frames, t=1.0):
   for detect_key, dist_key in radar_pairs:
     if dist_key not in values:
       continue
@@ -827,29 +878,21 @@ def _apply_radar_blink(values, radar_pairs, frame, *, disp_dist=30.0, min_dist=1
     d = min(dist, disp_dist)
     interval = _clip_int(int((1 + (max_interval - 1) * (d / disp_dist)) * t), 1, max_interval)
     # 깜빡임 효과 시 차량 아이콘(4: WHITE CAR / 0: HIDDEN) 토글
-    values[detect_key] = 4 if (frame // interval) & 1 else 0
+    values[detect_key] = RADAR.white_car if (frame // interval) & 1 else 0
     values[dist_key] = min_dist
 
 def _make_ccnc_values(values, CS, lat_active, frame, hud, lane_line=True, corner_radar=True, desire=0, blink_pairs=None, blink_t=1.0):
-  SENSORS = {
-    'ff': 'FF',
-    'lf': 'LF',
-    'rf': 'RF',
-    'lr': 'LR',
-    'rr': 'RR'
-  }
-
   # 1. 차선 정보 처리
   if lane_line:
-    curvature = round(CS.out.steeringAngleDeg / 3)
-    values["LANELINE_CURVATURE"] = (min(abs(curvature), 15) + (-1 if curvature < 0 else 0)) if lat_active else 0
+    curvature = round(CS.out.steeringAngleDeg / LANE_LINE.curvature_step_deg)
+    values["LANELINE_CURVATURE"] = (min(abs(curvature), LANE_LINE.max_curvature) + (-1 if curvature < 0 else 0)) if lat_active else 0
     values["LANELINE_CURVATURE_DIRECTION"] = (1 if curvature < 0 else 0) if lat_active else 0
     if desire:
       _apply_lane_desire(values, desire)
 
   # 2. 통합 센서 처리 (코너 레이더)
   if corner_radar:
-    for prefix, can_name in SENSORS.items():
+    for prefix, can_name in RADAR.sensors.items():
       dist = getattr(CS, f"{prefix}_distance", 0)
       detect_key = f"{can_name}_DETECT"
       dist_key = f"{can_name}_DETECT_DISTANCE"
@@ -857,7 +900,7 @@ def _make_ccnc_values(values, CS, lat_active, frame, hud, lane_line=True, corner
       # 거리 기반 기본 상태 설정 (3: GRAY CAR, 4: WHITE CAR)
       if dist > 0:
         if detect_key in values:
-          values[detect_key] = 3 if dist > 30 else 4
+          values[detect_key] = RADAR.gray_car if dist > RADAR.display_distance_m else RADAR.white_car
         if dist_key in values:
           values[dist_key] = dist
 
@@ -867,17 +910,17 @@ def _make_ccnc_values(values, CS, lat_active, frame, hud, lane_line=True, corner
 
 def _get_lane_value(lane_line_warn, blindspot, depart, visible, frame, lane_change_available=False, lane_line=0):
   if depart:
-    return 4 if (frame // 50) % 2 == 0 else 1
+    return LANE_LINE.warning if (frame // LANE_LINE.flash_frames) % 2 == 0 else LANE_LINE.departure_off
 
   if lane_line_warn or blindspot:
-    return 4
+    return LANE_LINE.warning
 
   if not visible:
-    return LANE_LINE_UNSEEN
+    return LANE_LINE.unseen
 
   lane_change_available = lane_change_available and lane_line > 0
   # A missing OEM type (0) can still use model visibility, but cannot identify dashes.
-  dashed = lane_line > 0 and lane_line % 10 in (0, 5)
+  dashed = lane_line > 0 and lane_line % LANE_LINE.color_factor in LANE_LINE.dashed_types
   if dashed:
-    return 10 if lane_change_available else 8
-  return 6 if lane_change_available else 2
+    return LANE_LINE.dashed_available if lane_change_available else LANE_LINE.dashed
+  return LANE_LINE.solid_available if lane_change_available else LANE_LINE.solid

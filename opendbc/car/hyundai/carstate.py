@@ -1,32 +1,62 @@
-from collections import deque
+import ast
 import copy
 import math
+from collections import deque
+from types import SimpleNamespace
 
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai.canfd_signals import BLINKER_MESSAGES, BlinkerStalk, blinker_lamps, fresh_values
-from opendbc.car.hyundai.hyundaicanfd import BlinkerHold, CanBus, CcncDisplay, LaneLineVisibility, LaneLineWarning
+from opendbc.car.hyundai.hyundaicanfd import CCNC, LANE_LINE, BlinkerHold, CanBus, CcncDisplay, LaneLineVisibility, LaneLineWarning
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams, HyundaiExFlags
 from opendbc.car.interfaces import CarStateBase
 
-import ast
 from openpilot.selfdrive.addon.cruise_controller import CruiseStateManager
 from openpilot.common.params import Params
 from opendbc.car.hyundai.navi_state import NAVI, NaviState
 
 ButtonType = structs.CarState.ButtonEvent.Type
 
-PREV_BUTTON_SAMPLES = 8
-CLUSTER_SAMPLE_RATE = 20  # frames
-STANDSTILL_THRESHOLD = 12 * 0.03125
-CCNC_ICON_MAX_AGE_NS = 500_000_000  # ten missing 20 Hz camera frames
+BUTTON = SimpleNamespace(
+  history_size=8,
+  # Cancel can act as ACC pause/resume, and some cars also enable with the main button.
+  enable=(Buttons.RES_ACCEL, Buttons.SET_DECEL, Buttons.CANCEL),
+  cruise_events={
+    Buttons.RES_ACCEL: ButtonType.accelCruise,
+    Buttons.SET_DECEL: ButtonType.decelCruise,
+    Buttons.GAP_DIST: ButtonType.gapAdjustCruise,
+    Buttons.CANCEL: ButtonType.cancel,
+    Buttons.LFA_BUTTON: ButtonType.lfaButton,
+  },
+  main_events={1: ButtonType.mainCruise},
+  lda_events={1: ButtonType.lkas},
+)
 
-# Cancel button can sometimes be ACC pause/resume button, main button can also enable on some cars
-ENABLE_BUTTONS = (Buttons.RES_ACCEL, Buttons.SET_DECEL, Buttons.CANCEL)
-BUTTONS_DICT = {Buttons.RES_ACCEL: ButtonType.accelCruise, Buttons.SET_DECEL: ButtonType.decelCruise,
-                Buttons.GAP_DIST: ButtonType.gapAdjustCruise, Buttons.CANCEL: ButtonType.cancel,
-                Buttons.LFA_BUTTON: ButtonType.lfaButton}
+CLUSTER = SimpleNamespace(
+  speed_sample_frames=20,
+  ratio_min_speed_mps=3.0,
+  icon_max_age_ns=500_000_000,  # Ten missing 20 Hz camera frames.
+  invalid_speed_limit=255,
+)
+
+SENSOR = SimpleNamespace(
+  standstill_kph=12 * 0.03125,
+  blinker_lamp_frames=50,
+  blindspot_range_m=7.0,
+  tpms_unit_scale=0.725,
+  canfd_gas_threshold=1e-5,
+  canfd_doors=("FL_DOOR", "FR_DOOR", "RL_DOOR", "RR_DOOR"),
+  canfd_wheel_speeds=("WHL_SpdFLVal", "WHL_SpdFRVal", "WHL_SpdRLVal", "WHL_SpdRRVal"),
+)
+
+STEERING = SimpleNamespace(
+  pressed_frames=5,
+  eps_error_frames=100,
+  low_speed_cutoff_mps=10.0,
+  alert_on_margin_mps=2.0,
+  alert_off_margin_mps=4.0,
+)
 
 
 class CarState(CarStateBase):
@@ -34,8 +64,8 @@ class CarState(CarStateBase):
     super().__init__(CP)
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
 
-    self.cruise_buttons: deque = deque([Buttons.NONE] * PREV_BUTTON_SAMPLES, maxlen=PREV_BUTTON_SAMPLES)
-    self.main_buttons: deque = deque([Buttons.NONE] * PREV_BUTTON_SAMPLES, maxlen=PREV_BUTTON_SAMPLES)
+    self.cruise_buttons: deque = deque([Buttons.NONE] * BUTTON.history_size, maxlen=BUTTON.history_size)
+    self.main_buttons: deque = deque([Buttons.NONE] * BUTTON.history_size, maxlen=BUTTON.history_size)
     self.lda_button = 0
 
     # CANFD Gear Message
@@ -109,7 +139,7 @@ class CarState(CarStateBase):
 
     # On some cars, CLU15->CF_Clu_VehicleSpeed can oscillate faster than the dash updates. Sample at 5 Hz
     self.cluster_speed = 0
-    self.cluster_speed_counter = CLUSTER_SAMPLE_RATE
+    self.cluster_speed_counter = CLUSTER.speed_sample_frames
 
     self.params = CarControllerParams(CP)
 
@@ -150,8 +180,8 @@ class CarState(CarStateBase):
 
     self.has_navi_msg_4a3 = 0x4a3 in fingerprints[pt_bus]
 
-    self.has_ccnc_msg_161 = 0x161 in fingerprints[cam_bus]
-    self.has_ccnc_msg_162 = 0x162 in fingerprints[cam_bus]
+    self.has_ccnc_msg_161 = CCNC.display_addr in fingerprints[cam_bus]
+    self.has_ccnc_msg_162 = CCNC.radar_addr in fingerprints[cam_bus]
     self.has_ccnc_msg_1b5 = 0x1b5 in fingerprints[pt_bus]
     self.has_adrv_msg_200 = 0x200 in fingerprints[cam_bus]
     self.has_adrv_msg_1ea = 0x1ea in fingerprints[cam_bus]
@@ -164,7 +194,7 @@ class CarState(CarStateBase):
     self.controls_ready_cnt = 0
 
   def recent_button_interaction(self) -> bool:
-    return any(btn in ENABLE_BUTTONS for btn in self.cruise_buttons) or any(self.main_buttons)
+    return any(btn in BUTTON.enable for btn in self.cruise_buttons) or any(self.main_buttons)
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
@@ -205,12 +235,13 @@ class CarState(CarStateBase):
       cp.vl["WHL_SPD11"]["WHL_SPD_RL"],
       cp.vl["WHL_SPD11"]["WHL_SPD_RR"],
     )
-    ret.standstill = cp.vl["WHL_SPD11"]["WHL_SPD_FL"] <= STANDSTILL_THRESHOLD and cp.vl["WHL_SPD11"]["WHL_SPD_RR"] <= STANDSTILL_THRESHOLD
+    ret.standstill = (cp.vl["WHL_SPD11"]["WHL_SPD_FL"] <= SENSOR.standstill_kph and
+                      cp.vl["WHL_SPD11"]["WHL_SPD_RR"] <= SENSOR.standstill_kph)
 
-    ret.vCluRatio = (ret.vEgo / ret.vEgoClu) if (ret.vEgoClu > 3. and ret.vEgo > 3.) else 1.0
+    ret.vCluRatio = (ret.vEgo / ret.vEgoClu) if (ret.vEgoClu > CLUSTER.ratio_min_speed_mps and ret.vEgo > CLUSTER.ratio_min_speed_mps) else 1.0
 
     self.cluster_speed_counter += 1
-    if self.cluster_speed_counter > CLUSTER_SAMPLE_RATE:
+    if self.cluster_speed_counter > CLUSTER.speed_sample_frames:
       self.cluster_speed = cp.vl["CLU15"]["CF_Clu_VehicleSpeed"]
       self.cluster_speed_counter = 0
 
@@ -219,14 +250,14 @@ class CarState(CarStateBase):
 
     ret.steeringAngleDeg = cp.vl["SAS11"]["SAS_Angle"]
     ret.steeringRateDeg = cp.vl["SAS11"]["SAS_Speed"]
-    ret.leftBlinker, ret.rightBlinker = self.update_blinker_from_lamp(50, cp.vl["CGW1"]["CF_Gway_TurnSigLh"],
-                                                                      cp.vl["CGW1"]["CF_Gway_TurnSigRh"])
+    ret.leftBlinker, ret.rightBlinker = self.update_blinker_from_lamp(
+      SENSOR.blinker_lamp_frames, cp.vl["CGW1"]["CF_Gway_TurnSigLh"], cp.vl["CGW1"]["CF_Gway_TurnSigRh"])
     ret.steeringTorque = cp.vl["MDPS12"]["CR_Mdps_StrColTq"]
     ret.steeringTorqueEps = cp.vl["MDPS12"]["CR_Mdps_OutTq"]
-    ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > self.params.STEER_THRESHOLD, 5)
+    ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > self.params.STEER_THRESHOLD, STEERING.pressed_frames)
     self.eps_error_cnt += 1 if not ret.standstill and cp.vl["MDPS12"]["CF_Mdps_ToiUnavail"] != 0 else -self.eps_error_cnt
     #ret.steerFaultTemporary = cp.vl["MDPS12"]["CF_Mdps_ToiUnavail"] != 0 or cp.vl["MDPS12"]["CF_Mdps_ToiFlt"] != 0
-    ret.steerFaultTemporary = self.eps_error_cnt > 100
+    ret.steerFaultTemporary = self.eps_error_cnt > STEERING.eps_error_frames
 
     # cruise state
     if self.CP.openpilotLongitudinalControl:
@@ -306,23 +337,23 @@ class CarState(CarStateBase):
     prev_main_buttons = self.main_buttons[-1]
     self.main_buttons.extend(cp.vl_all["CLU11"]["CF_Clu_CruiseSwMain"])
 
-    ret.buttonEvents = [*create_button_events(self.cruise_buttons[-1], prev_cruise_buttons, BUTTONS_DICT),
-                        *create_button_events(self.main_buttons[-1], prev_main_buttons, {1: ButtonType.mainCruise}),
-                        *create_button_events(self.lda_button, prev_lda_button, {1: ButtonType.lkas})]
+    ret.buttonEvents = [*create_button_events(self.cruise_buttons[-1], prev_cruise_buttons, BUTTON.cruise_events),
+                        *create_button_events(self.main_buttons[-1], prev_main_buttons, BUTTON.main_events),
+                        *create_button_events(self.lda_button, prev_lda_button, BUTTON.lda_events)]
 
     ret.blockPcmEnable = not self.recent_button_interaction()
     ret.blockPcmEnable = False
 
     # low speed steer alert hysteresis logic (only for cars with steer cut off above 10 m/s)
-    if ret.vEgo < (self.CP.minSteerSpeed + 2.) and self.CP.minSteerSpeed > 10.:
+    if ret.vEgo < (self.CP.minSteerSpeed + STEERING.alert_on_margin_mps) and self.CP.minSteerSpeed > STEERING.low_speed_cutoff_mps:
       self.low_speed_alert = True
-    if ret.vEgo > (self.CP.minSteerSpeed + 4.):
+    if ret.vEgo > (self.CP.minSteerSpeed + STEERING.alert_off_margin_mps):
       self.low_speed_alert = False
     ret.lowSpeedAlert = self.low_speed_alert
 
     if self.CP.exFlags & HyundaiExFlags.TPMS:
       tpms = ret.tpms
-      tpms_unit = cp.vl["TPMS11"]["UNIT"] * 0.725 if int(cp.vl["TPMS11"]["UNIT"]) > 0 else 1.
+      tpms_unit = cp.vl["TPMS11"]["UNIT"] * SENSOR.tpms_unit_scale if int(cp.vl["TPMS11"]["UNIT"]) > 0 else 1.
       tpms.fl = tpms_unit * cp.vl["TPMS11"]["PRESSURE_FL"]
       tpms.fr = tpms_unit * cp.vl["TPMS11"]["PRESSURE_FR"]
       tpms.rl = tpms_unit * cp.vl["TPMS11"]["PRESSURE_RL"]
@@ -335,7 +366,7 @@ class CarState(CarStateBase):
       ret.naviLimitSpeed = cp.vl["Navi_HU"]["SpeedLim_Nav_Clu"]
       speedLimit = cp.vl["Navi_HU"]["SpeedLim_Nav_Clu"]
       speedLimitCam = cp.vl["Navi_HU"]["SpeedLim_Nav_Cam"]
-      ret.speedLimit = speedLimit if speedLimit < 255 and speedLimitCam == 1 else 0
+      ret.speedLimit = speedLimit if speedLimit < CLUSTER.invalid_speed_limit and speedLimitCam == 1 else 0
       speed_limit_cam = speedLimitCam == 1
     else:
       ret.speedLimit = 0
@@ -372,14 +403,13 @@ class CarState(CarStateBase):
     speed_factor = CV.KPH_TO_MS if self.is_metric else CV.MPH_TO_MS
 
     if self.CP.flags & (HyundaiFlags.EV | HyundaiFlags.HYBRID):
-      ret.gasPressed = cp.vl[self.accelerator_msg_canfd]["ACCELERATOR_PEDAL"] > 1e-5
+      ret.gasPressed = cp.vl[self.accelerator_msg_canfd]["ACCELERATOR_PEDAL"] > SENSOR.canfd_gas_threshold
     else:
       ret.gasPressed = bool(cp.vl[self.accelerator_msg_canfd]["ACCELERATOR_PEDAL_PRESSED"])
 
     ret.brakePressed = cp.vl["TCS"]["DriverBraking"] == 1
 
-    doors = ["FL_DOOR", "FR_DOOR", "RL_DOOR", "RR_DOOR"]
-    ret.doorOpen = any(cp.vl["DOORS_SEATBELTS"][door] == 1 for door in doors)
+    ret.doorOpen = any(cp.vl["DOORS_SEATBELTS"][door] == 1 for door in SENSOR.canfd_doors)
 
     ret.seatbeltUnlatched = cp.vl["DOORS_SEATBELTS"]["FL_SEATBELT"] == 0
 
@@ -389,17 +419,17 @@ class CarState(CarStateBase):
     cluSpeed = cp.vl["CRUISE_BUTTONS_ALT"]["CLUSTER_SPEED_KPH"]
     ret.vEgoCluster = cluSpeed * speed_factor
 
-    wheel_speeds = [cp.vl["WHEEL_SPEEDS"][key] for key in ["WHL_SpdFLVal", "WHL_SpdFRVal", "WHL_SpdRLVal", "WHL_SpdRRVal"]]
+    wheel_speeds = [cp.vl["WHEEL_SPEEDS"][key] for key in SENSOR.canfd_wheel_speeds]
     self.parse_wheel_speeds(ret, *wheel_speeds)
-    ret.standstill = all(speed <= STANDSTILL_THRESHOLD for speed in wheel_speeds)
+    ret.standstill = all(speed <= SENSOR.standstill_kph for speed in wheel_speeds)
 
-    ret.vCluRatio = (ret.vEgo / ret.vEgoClu) if (ret.vEgoClu > 3. and ret.vEgo > 3.) else 1.0
+    ret.vCluRatio = (ret.vEgo / ret.vEgoClu) if (ret.vEgoClu > CLUSTER.ratio_min_speed_mps and ret.vEgo > CLUSTER.ratio_min_speed_mps) else 1.0
 
     ret.steeringRateDeg = cp.vl["STEERING_SENSORS"]["STEERING_RATE"]
     ret.steeringAngleDeg = cp.vl["STEERING_SENSORS"]["STEERING_ANGLE"]
     ret.steeringTorque = cp.vl["MDPS"]["SteerTorqueSensor"]
     ret.steeringTorqueEps = cp.vl["MDPS"]["OutTorque"]
-    ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > self.params.STEER_THRESHOLD, 5)
+    ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > self.params.STEER_THRESHOLD, STEERING.pressed_frames)
     ret.steerFaultTemporary = cp.vl["MDPS"]["LKA_ToiFailStat"] or cp.vl["MDPS"]["ADAS_AciFault_Lv2"] != 0
 
     self._update_canfd_blinkers(cp, ret)
@@ -456,7 +486,8 @@ class CarState(CarStateBase):
         self.hod_info = cp.vl["HANDS_ON_DETECTION"]
 
     self.lfahda_cluster_info = cp_cam.vl["LFAHDA_CLUSTER"] if self.has_lfahda_cluster else None
-    if self.lfahda_cluster_info is not None and fresh_values(cp_cam, "LFAHDA_CLUSTER", "HDA_InfoPUDis", CCNC_ICON_MAX_AGE_NS) is None:
+    if (self.lfahda_cluster_info is not None and
+        fresh_values(cp_cam, "LFAHDA_CLUSTER", "HDA_InfoPUDis", CLUSTER.icon_max_age_ns) is None):
       # Keep updating the status icons without replaying a stale popup or chime.
       self.lfahda_cluster_info = self.lfahda_cluster_info | {"HDA_InfoPUDis": 0, "HDA_InfoPUDis1": 0, "HDA_LFA_WrnSnd": 0}
     self.DistanceGapSet = cp_cam.vl["SCC_CONTROL"]["DistanceGapSet"]
@@ -467,16 +498,16 @@ class CarState(CarStateBase):
       self.ccnc_msg_162 = cp_cam.vl["CCNC_0x162"] if self.has_ccnc_msg_162 else None
       # Only replace a display frame after the camera parser accepts fresh data for it.
       self.ccnc_display_updates.clear()
-      if self.has_ccnc_msg_161 and cp_cam.vl_all[0x161]["COUNTER"]:
-        self.ccnc_display_updates.add(0x161)
-      if self.has_ccnc_msg_162 and cp_cam.vl_all[0x162]["COUNTER"]:
-        self.ccnc_display_updates.add(0x162)
+      if self.has_ccnc_msg_161 and cp_cam.vl_all[CCNC.display_addr]["COUNTER"]:
+        self.ccnc_display_updates.add(CCNC.display_addr)
+      if self.has_ccnc_msg_162 and cp_cam.vl_all[CCNC.radar_addr]["COUNTER"]:
+        self.ccnc_display_updates.add(CCNC.radar_addr)
       self.adrv_msg_160 = cp_cam.vl["ADRV_0x160"] if self.has_adrv_msg_160 else None
       self.adrv_msg_200 = cp_cam.vl["ADRV_0x200"] if self.has_adrv_msg_200 else None
       self.adrv_msg_1ea = cp_cam.vl["ADRV_0x1ea"] if self.has_adrv_msg_1ea else None
 
       if self.ccnc_msg_162 is not None:
-        if self.ccnc_msg_162["HDP_ICON"] and fresh_values(cp_cam, "CCNC_0x162", "HDP_ICON", CCNC_ICON_MAX_AGE_NS) is None:
+        if self.ccnc_msg_162["HDP_ICON"] and fresh_values(cp_cam, "CCNC_0x162", "HDP_ICON", CLUSTER.icon_max_age_ns) is None:
           self.ccnc_msg_162 = self.ccnc_msg_162 | {"HDP_ICON": 0}
         self.ff_distance = self.ccnc_msg_162["FF_DETECT_DISTANCE"]
         ret.leftLongDist = self.lf_distance = self.ccnc_msg_162["LF_DETECT_DISTANCE"]
@@ -505,11 +536,9 @@ class CarState(CarStateBase):
           ret.rightRearLatDist = self.adrv_msg_1ea["RR_DETECT_LATERAL"]
           corner_detected = True
       if corner_detected:
-        left_block = True if 0 < ret.leftLongDist < 7.0 or 0 < self.lr_distance < 7.0 else False
-        right_block = True if 0 < ret.rightLongDist < 7.0 or 0 < self.rr_distance < 7.0 else False
-        if left_block:
+        if 0 < ret.leftLongDist < SENSOR.blindspot_range_m or 0 < self.lr_distance < SENSOR.blindspot_range_m:
           ret.leftBlindspot = True
-        if right_block:
+        if 0 < ret.rightLongDist < SENSOR.blindspot_range_m or 0 < self.rr_distance < SENSOR.blindspot_range_m:
           ret.rightBlindspot = True
       if self.has_ccnc_msg_1b5:
         self.ccnc_msg_1b5 = cp.vl["CCNC_0x1b5"]
@@ -537,7 +566,7 @@ class CarState(CarStateBase):
         speedLimit = navi_msg_4a3["SpeedLimit"]
         if not self.is_metric:
           speedLimit *= CV.MPH_TO_KPH
-        ret.speedLimit = speedLimit if speedLimit < 255 else 0
+        ret.speedLimit = speedLimit if speedLimit < CLUSTER.invalid_speed_limit else 0
         if int(navi_msg_4a3["MapSource"]) == 2:
           speed_limit_cam = True
 
@@ -578,16 +607,16 @@ class CarState(CarStateBase):
       elif self.msg_0x2a4 is not None or 0x2a4 in cp_cam.seen_addresses:
         self.msg_0x2a4 = cp_cam.vl["CAM_0x2a4"]
 
-    ret.buttonEvents = [*create_button_events(self.cruise_buttons[-1], prev_cruise_buttons, BUTTONS_DICT),
-                        *create_button_events(self.main_buttons[-1], prev_main_buttons, {1: ButtonType.mainCruise}),
-                        *create_button_events(self.lda_button, prev_lda_button, {1: ButtonType.lkas})]
+    ret.buttonEvents = [*create_button_events(self.cruise_buttons[-1], prev_cruise_buttons, BUTTON.cruise_events),
+                        *create_button_events(self.main_buttons[-1], prev_main_buttons, BUTTON.main_events),
+                        *create_button_events(self.lda_button, prev_lda_button, BUTTON.lda_events)]
 
     ret.blockPcmEnable = not self.recent_button_interaction()
     ret.blockPcmEnable = False
 
     if self.CP.exFlags & HyundaiExFlags.TPMS:
       tpms = ret.tpms
-      tpms_unit = cp.vl["TPMS"]["UNIT"] * 0.725 if int(cp.vl["TPMS"]["UNIT"]) > 0 else 1.
+      tpms_unit = cp.vl["TPMS"]["UNIT"] * SENSOR.tpms_unit_scale if int(cp.vl["TPMS"]["UNIT"]) > 0 else 1.
       tpms.fl = tpms_unit * cp.vl["TPMS"]["PRESSURE_FL"]
       tpms.fr = tpms_unit * cp.vl["TPMS"]["PRESSURE_FR"]
       tpms.rl = tpms_unit * cp.vl["TPMS"]["PRESSURE_RL"]
@@ -626,13 +655,13 @@ class CarState(CarStateBase):
     # Older layouts use LANE_LINE_PROB. Return -1 for a missing line so type 0 can represent a detected dashed line.
     probability = lane_info.get(f"{side}_LANE_PROB", lane_info.get(f"{side}_LANE_LINE_PROB", 0))
     color = int(lane_info[f"{side}_LANE_COLOR"])
-    if probability <= 0 or color not in (1, 2, 3):
+    if probability <= 0 or color not in LANE_LINE.valid_colors:
       return -1
-    return color * 10 + int(lane_info[f"{side}_LANE_TYPE"])
+    return color * LANE_LINE.color_factor + int(lane_info[f"{side}_LANE_TYPE"])
 
   def _update_canfd_blinkers(self, cp, ret):
     left_lamp, right_lamp = blinker_lamps(cp)
-    ret.leftBlinker, ret.rightBlinker = self.update_blinker_from_lamp(50, left_lamp, right_lamp)
+    ret.leftBlinker, ret.rightBlinker = self.update_blinker_from_lamp(SENSOR.blinker_lamp_frames, left_lamp, right_lamp)
     ret.blinkerLamp = int(left_lamp) | (int(right_lamp) << 1)
     ret.leftBlinkerStalkCount, ret.rightBlinkerStalkCount, ret.blinkerLever = self.blinker_stalk.update(cp)
 

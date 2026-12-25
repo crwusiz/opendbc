@@ -16,7 +16,7 @@ def cluster(monkeypatch):
 
   packer = CANPacker('hyundai_canfd_generated')
   definition = packer.dbc.name_to_msg['CCNC_0x161']
-  stock = {key: 0 for key in definition.sigs}
+  stock: dict[str, float] = {key: 0 for key in definition.sigs}
   stock.update(ALERTS_1=11, ALERTS_3=18, LANE_HIGHLIGHT=5, LANE_HIGHLIGHT_DISTANCE=123.4)
   out = structs.CarState()
   out.cruiseState.available = True
@@ -111,6 +111,48 @@ def test_ccnc_replaces_each_fresh_camera_display_frame_once(cluster, monkeypatch
   assert step(10, [(address, data[:-1] + bytes([data[-1] ^ 1]), bus)]) == []
   assert step(900, []) == []
   assert step(902, [camera(0x162, 2)]) == [(0x162, 2)]
+
+
+def test_ccnc_lane_position_recovers_after_missing_right_line(cluster):
+  # IONIQ 5 PE, 2026-12-24. The left line reached the limit before the right line returned.
+  cluster.control.latActive = True
+  cluster.state.out.rightBlinker = True
+  cluster.state.ccnc_msg_161.update(LANELINE_LEFT_POSITION=15, LANELINE_RIGHT_POSITION=15)
+  samples = [
+    (0.0, 0, 0.0, 0, (15, 15)),
+    *[(-2.0248375, 3, 0.0, 0, (15, 15))] * 5,
+    (-2.0169125, 3, 0.0, 0, (18, 12)),
+    (-1.8980375, 3, 1.22045, 3, (18, 12)),
+  ]
+  for i, (left, left_quality, right, right_quality, expected) in enumerate(samples):
+    cluster.state.leftLnPosition, cluster.state.leftLnQualStat = left, left_quality
+    cluster.state.rightLnPosition, cluster.state.rightLnQualStat = right, right_quality
+    values = cluster.emit(frame=i * 5)
+    assert (values['LANELINE_LEFT_POSITION'], values['LANELINE_RIGHT_POSITION']) == expected
+
+
+@pytest.mark.parametrize('left,right,expected', [
+  ((-2.0248375, 3), (1.1, 1), (14, 16)),
+  ((0.0, 0), (2.0248375, 3), (14, 16)),
+  ((-2.0248375, 3), (2.0248375, 3), (14, 16)),
+  ((-1.4, 0), (1.3, 1), (14, 16)),
+  ((0.0, 0), (0.0, 0), (14, 16)),
+  ((-0.01, 3), (0.01, 3), (14, 16)),
+  ((-4.0, 3), (0.0, 0), (14, 16)),
+  ((float('nan'), 3), (float('inf'), 3), (14, 16)),
+  ((-1.7, 1), (1.98125, 3), (13, 17)),
+  ((-2.0248375, 3), (0.832125, 3), (23, 7)),
+  ((0.0277375, 3), (2.0248375, 3), (0, 30)),
+  ((-1.7553875, 3), (1.164975, 2), (18, 12)),
+])
+def test_ccnc_lane_positions_use_only_reliable_lines(cluster, left, right, expected):
+  cluster.control.latActive = True
+  cluster.state.out.leftBlinker = True
+  cluster.state.ccnc_msg_161.update(LANELINE_LEFT_POSITION=14, LANELINE_RIGHT_POSITION=16)
+  cluster.state.leftLnPosition, cluster.state.leftLnQualStat = left
+  cluster.state.rightLnPosition, cluster.state.rightLnQualStat = right
+  values = cluster.emit()
+  assert (values['LANELINE_LEFT_POSITION'], values['LANELINE_RIGHT_POSITION']) == expected
 
 
 @pytest.mark.parametrize('alert2,alert3', [(1, 0), (2, 0), (0, 26)])

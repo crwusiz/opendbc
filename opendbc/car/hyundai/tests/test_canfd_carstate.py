@@ -41,15 +41,18 @@ def test_ccnc_hdp_icon_expires_until_another_valid_camera_frame(monkeypatch):
   def step(stamp, frames):
     cam.update([(stamp, frames)])
     state.update(parsers)
+    assert state.ccnc_msg_162 is not None
     return state.ccnc_msg_162["HDP_ICON"]
 
   start = 1_000_000_000
   assert step(start - 1, []) == 0
   frame = packer.make_can_msg("CCNC_0x162", cam.bus, {"HDP_ICON": 1, "SPEEDLIMIT": 80})
   assert step(start, [frame]) == 1
-  assert step(start + carstate.CCNC_ICON_MAX_AGE_NS, []) == 1
-  assert step(start + carstate.CCNC_ICON_MAX_AGE_NS + 1, []) == 0
+  expiry = start + carstate.CLUSTER.icon_max_age_ns
+  assert step(expiry, []) == 1
+  assert step(expiry + 1, []) == 0
   assert cam.vl["CCNC_0x162"]["HDP_ICON"] == 1
+  assert state.ccnc_msg_162 is not None
   assert state.ccnc_msg_162["SPEEDLIMIT"] == 80
   frame = packer.make_can_msg("CCNC_0x162", cam.bus, {"HDP_ICON": 1})
   assert step(start + 1_000_000_000, [frame]) == 1

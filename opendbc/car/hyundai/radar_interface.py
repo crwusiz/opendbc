@@ -1,4 +1,5 @@
 import math
+from types import SimpleNamespace
 
 from opendbc.can import CANParser
 from opendbc.car import Bus, structs
@@ -8,13 +9,23 @@ from opendbc.car.hyundai.values import DBC, HyundaiFlags, HyundaiExFlags
 from openpilot.common.params import Params
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 
-SCC_TID = 0
-RADAR_START_ADDR = 0x500
-RADAR_MSG_COUNT = 32
-RADAR_START_ADDR_CANFD1 = 0x210
-RADAR_MSG_COUNT1 = 16
-RADAR_START_ADDR_CANFD2 = 0x3A5 # Group 2, Group 1: 0x210 2개씩있어서 일단 보류.
-RADAR_MSG_COUNT2 = 32
+RADAR = SimpleNamespace(
+  classic=SimpleNamespace(start_addr=0x500, msg_count=32),
+  canfd_group1=SimpleNamespace(start_addr=0x210, msg_count=16),  # Two tracks per message.
+  canfd_group2=SimpleNamespace(start_addr=0x3A5, msg_count=32),
+  frequency_hz=20,
+  first_track_id=32,
+  valid_states=(3, 4),
+  valid_count_threshold=10,
+)
+
+SCC = SimpleNamespace(
+  track_id=0,
+  frequency_hz=50,
+  max_distance_m=150,
+  max_distance_jump_m=3,
+  max_speed_jump_mps=1,
+)
 
 # POC for parsing corner radars: https://github.com/commaai/openpilot/pull/24221/
 
@@ -25,44 +36,33 @@ def get_radar_can_parser(CP, radar_tracks, msg_start_addr, msg_count):
 
   print("\nRadarInterface: RadarTracks...\n")
 
+  messages = [(f"RADAR_TRACK_{addr:x}", RADAR.frequency_hz) for addr in range(msg_start_addr, msg_start_addr + msg_count)]
   if CP.flags & HyundaiFlags.CANFD:
     CAN = CanBus(CP)
-    messages = [(f"RADAR_TRACK_{addr:x}", 20) for addr in range(msg_start_addr, msg_start_addr + msg_count)]
     return CANParser('hyundai_canfd_radar_generated', messages, CAN.ACAN)
   else:
-    messages = [(f"RADAR_TRACK_{addr:x}", 20) for addr in range(msg_start_addr, msg_start_addr + msg_count)]
     return CANParser('hyundai_kia_mando_front_radar_generated', messages, 1)
 
 
 def get_radar_can_parser_scc(CP):
   CAN = CanBus(CP)
-  if CP.flags & HyundaiFlags.CANFD:
-    messages = [("SCC_CONTROL", 50)]
-    bus = CAN.ECAN
-  else:
-    messages = [("SCC11", 50)]
-    bus = CAN.ECAN
-
-  bus = CAN.CAM if CP.flags & HyundaiFlags.CAMERA_SCC else bus
+  name = "SCC_CONTROL" if CP.flags & HyundaiFlags.CANFD else "SCC11"
+  messages = [(name, SCC.frequency_hz)]
+  bus = CAN.CAM if CP.flags & HyundaiFlags.CAMERA_SCC else CAN.ECAN
   return CANParser(DBC[CP.carFingerprint][Bus.pt], messages, bus)
 
 
 class RadarInterface(RadarInterfaceBase):
   def __init__(self, CP):
     super().__init__(CP)
-    self.canfd = True if CP.flags & HyundaiFlags.CANFD else False
-    self.radar_group1 = False
+    self.canfd = bool(CP.flags & HyundaiFlags.CANFD)
+    self.radar_group1 = self.canfd and bool(CP.exFlags & HyundaiExFlags.RADAR_GROUP1.value)
     if self.canfd:
-      if CP.exFlags & HyundaiExFlags.RADAR_GROUP1.value:
-        self.radar_start_addr = RADAR_START_ADDR_CANFD1
-        self.radar_msg_count = RADAR_MSG_COUNT1
-        self.radar_group1 = True
-      else:
-        self.radar_start_addr = RADAR_START_ADDR_CANFD2
-        self.radar_msg_count = RADAR_MSG_COUNT2
+      layout = RADAR.canfd_group1 if self.radar_group1 else RADAR.canfd_group2
     else:
-      self.radar_start_addr = RADAR_START_ADDR
-      self.radar_msg_count = RADAR_MSG_COUNT
+      layout = RADAR.classic
+    self.radar_start_addr = layout.start_addr
+    self.radar_msg_count = layout.msg_count
 
     self.radar_tracks = Params().get_bool("RadarTrackEnable")
     self.updated_scc = set()
@@ -92,17 +92,17 @@ class RadarInterface(RadarInterfaceBase):
     if not rcp.can_valid:
       ret.errors.canError = True
 
-    t_id = 32
+    t_id = RADAR.first_track_id
     for addr in range(self.radar_start_addr, self.radar_start_addr + self.radar_msg_count):
 
       msg = rcp.vl[f"RADAR_TRACK_{addr:x}"]
 
       if self.radar_group1:
-        valid = msg['VALID_CNT1'] > 10
+        valid = msg['VALID_CNT1'] > RADAR.valid_count_threshold
       elif self.canfd:
-        valid = msg['VALID_CNT'] > 10
+        valid = msg['VALID_CNT'] > RADAR.valid_count_threshold
       else:
-        valid = msg['STATE'] in (3, 4)
+        valid = msg['STATE'] in RADAR.valid_states
 
       if valid:
         if t_id not in self.pts:
@@ -133,7 +133,7 @@ class RadarInterface(RadarInterfaceBase):
       for addr in range(self.radar_start_addr, self.radar_start_addr + self.radar_msg_count):
         msg = rcp.vl[f"RADAR_TRACK_{addr:x}"]
 
-        valid = msg['VALID_CNT2'] > 10
+        valid = msg['VALID_CNT2'] > RADAR.valid_count_threshold
         if valid:
           if t_id not in self.pts:
             self.pts[t_id] = structs.RadarData.RadarPoint()
@@ -156,12 +156,12 @@ class RadarInterface(RadarInterfaceBase):
 
   def _update_scc(self, updated_messages):
     cpt = self.rcp_scc.vl
-    t_id = SCC_TID
+    t_id = SCC.track_id
     if self.canfd:
       dRel = cpt["SCC_CONTROL"]['ObjectDistance']
       vRel = cpt["SCC_CONTROL"]['ObjectRelativeSpeed']
-      new_pts = abs(dRel - self.dRel_last) > 3 or abs(vRel - self.vRel_last) > 1
-      valid = 0 < dRel < 150 and not new_pts
+      new_pts = abs(dRel - self.dRel_last) > SCC.max_distance_jump_m or abs(vRel - self.vRel_last) > SCC.max_speed_jump_mps
+      valid = 0 < dRel < SCC.max_distance_m and not new_pts
 
       if valid:
         if t_id not in self.pts:
@@ -176,8 +176,8 @@ class RadarInterface(RadarInterfaceBase):
     else:
       dRel = cpt["SCC11"]['ACC_ObjDist']
       vRel = cpt["SCC11"]['ACC_ObjRelSpd']
-      new_pts = abs(dRel - self.dRel_last) > 3 or abs(vRel - self.vRel_last) > 1
-      valid = cpt["SCC11"]['ACC_ObjStatus'] and dRel < 150 and not new_pts
+      new_pts = abs(dRel - self.dRel_last) > SCC.max_distance_jump_m or abs(vRel - self.vRel_last) > SCC.max_speed_jump_mps
+      valid = cpt["SCC11"]['ACC_ObjStatus'] and dRel < SCC.max_distance_m and not new_pts
 
       if valid:
         if t_id not in self.pts:

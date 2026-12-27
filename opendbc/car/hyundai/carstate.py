@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.hyundai.canfd_signals import BLINKER_MESSAGES, BlinkerStalk, blinker_lamps, fresh_values
+from opendbc.car.hyundai.canfd_signals import BLINKER, BlinkerStalk, blinker_lamps, fresh_values
 from opendbc.car.hyundai.hyundaicanfd import CCNC, LANE_LINE, BlinkerHold, CanBus, CcncDisplay, LaneLineVisibility, LaneLineWarning
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams, HyundaiExFlags
 from opendbc.car.interfaces import CarStateBase
@@ -681,9 +681,9 @@ class CarState(CarStateBase):
 
     # 0x3C1 on ACAN can be an unrelated 24-byte frame. Accept only each
     # indicator message's DBC length on ECAN and keep all three optional.
-    msgs += [(name, math.nan) for name in BLINKER_MESSAGES]
+    msgs += [(name, math.nan) for name in BLINKER.messages]
     pt = CANParser(DBC[CP.carFingerprint][Bus.pt], msgs, CanBus(CP).ECAN)
-    for name in BLINKER_MESSAGES:
+    for name in BLINKER.messages:
       pt.message_states[pt.dbc.name_to_msg[name].address].strict_size = True
     return {
       Bus.pt: pt,

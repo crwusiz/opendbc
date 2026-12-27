@@ -6,7 +6,7 @@ from openpilot.cereal import log
 from opendbc.can import CANPacker
 from opendbc.car import Bus, structs
 from opendbc.car.hyundai import hyundaicanfd
-from opendbc.car.hyundai.canfd_signals import BLINKER_MESSAGES, BlinkerStalk
+from opendbc.car.hyundai.canfd_signals import BLINKER, BlinkerStalk
 from opendbc.car.hyundai.carstate import CarState
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
 
@@ -37,7 +37,7 @@ def blinkers(monkeypatch):
 
 def test_lamps_prefer_fresh_standard_frames_and_fall_back_to_alt(blinkers):
   assert all(blinkers.parser.message_states[blinkers.parser.dbc.name_to_msg[name].address].ignore_alive
-             for name in BLINKER_MESSAGES)
+             for name in BLINKER.messages)
   ret = blinkers.step(1_000_000_000, blinkers.msg("BLINKERS_ALT", RIGHT_LAMP_ALT=1))
   assert ret.blinkerLamp == 2
   assert ret.rightBlinker and not ret.leftBlinker

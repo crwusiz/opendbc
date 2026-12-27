@@ -2,12 +2,11 @@ from opendbc.car import Bus, get_safety_config, structs, uds
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.spas import compatible as spas_compatible
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, HyundaiExFlags, HyundaiSafetyFlags
-from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.hyundai.carcontroller import CarController
 from opendbc.car.hyundai.carstate import CarState
-from opendbc.car.hyundai.radar_interface import RadarInterface
+from opendbc.car.hyundai.radar_interface import RADAR, RadarInterface
 
 import copy
 from openpilot.common.params import Params
@@ -193,7 +192,7 @@ class CarInterface(CarInterfaceBase):
     ret.alphaLongitudinalAvailable = True  # candidate not in (CANFD_UNSUPPORTED_LONGITUDINAL_CAR | CANFD_CANFD_RADAR_SCC_CAR)
     ret.pcmCruise = Params().get_bool("PcmCruiseEnable")
 
-    ret.radarUnavailable = RADAR_START_ADDR not in fingerprint[1] or Bus.radar not in DBC[ret.carFingerprint]
+    ret.radarUnavailable = RADAR.classic.start_addr not in fingerprint[1] or Bus.radar not in DBC[ret.carFingerprint]
     ret.openpilotLongitudinalControl = (alpha_long and ret.alphaLongitudinalAvailable) or camera_scc
     ret.longitudinalActuatorDelay = 0.5
 

@@ -2,7 +2,9 @@ import ast
 import copy
 import math
 from collections import deque
-from types import SimpleNamespace
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
@@ -18,45 +20,61 @@ from opendbc.car.hyundai.navi_state import NAVI, NaviState
 
 ButtonType = structs.CarState.ButtonEvent.Type
 
-BUTTON = SimpleNamespace(
-  history_size=8,
+
+@dataclass(frozen=True, slots=True)
+class ButtonConfig:
+  history_size: int = 8
   # Cancel can act as ACC pause/resume, and some cars also enable with the main button.
-  enable=(Buttons.RES_ACCEL, Buttons.SET_DECEL, Buttons.CANCEL),
-  cruise_events={
+  enable: tuple[int, ...] = (Buttons.RES_ACCEL, Buttons.SET_DECEL, Buttons.CANCEL)
+  cruise_events: Mapping[int, int] = field(default_factory=lambda: MappingProxyType({
     Buttons.RES_ACCEL: ButtonType.accelCruise,
     Buttons.SET_DECEL: ButtonType.decelCruise,
     Buttons.GAP_DIST: ButtonType.gapAdjustCruise,
     Buttons.CANCEL: ButtonType.cancel,
     Buttons.LFA_BUTTON: ButtonType.lfaButton,
-  },
-  main_events={1: ButtonType.mainCruise},
-  lda_events={1: ButtonType.lkas},
-)
+  }))
+  main_events: Mapping[int, int] = field(default_factory=lambda: MappingProxyType({1: ButtonType.mainCruise}))
+  lda_events: Mapping[int, int] = field(default_factory=lambda: MappingProxyType({1: ButtonType.lkas}))
 
-CLUSTER = SimpleNamespace(
-  speed_sample_frames=20,
-  ratio_min_speed_mps=3.0,
-  icon_max_age_ns=500_000_000,  # Ten missing 20 Hz camera frames.
-  invalid_speed_limit=255,
-)
 
-SENSOR = SimpleNamespace(
-  standstill_kph=12 * 0.03125,
-  blinker_lamp_frames=50,
-  blindspot_range_m=7.0,
-  tpms_unit_scale=0.725,
-  canfd_gas_threshold=1e-5,
-  canfd_doors=("FL_DOOR", "FR_DOOR", "RL_DOOR", "RR_DOOR"),
-  canfd_wheel_speeds=("WHL_SpdFLVal", "WHL_SpdFRVal", "WHL_SpdRLVal", "WHL_SpdRRVal"),
-)
+BUTTON = ButtonConfig()
 
-STEERING = SimpleNamespace(
-  pressed_frames=5,
-  eps_error_frames=100,
-  low_speed_cutoff_mps=10.0,
-  alert_on_margin_mps=2.0,
-  alert_off_margin_mps=4.0,
-)
+
+@dataclass(frozen=True, slots=True)
+class ClusterConfig:
+  speed_sample_frames: int = 20
+  ratio_min_speed_mps: float = 3.0
+  icon_max_age_ns: int = 500_000_000  # Ten missing 20 Hz camera frames.
+  invalid_speed_limit: int = 255
+
+
+CLUSTER = ClusterConfig()
+
+
+@dataclass(frozen=True, slots=True)
+class SensorConfig:
+  standstill_kph: float = 12 * 0.03125
+  blinker_lamp_frames: int = 50
+  blindspot_range_m: float = 7.0
+  tpms_unit_scale: float = 0.725
+  canfd_gas_threshold: float = 1e-5
+  canfd_doors: tuple[str, ...] = ("FL_DOOR", "FR_DOOR", "RL_DOOR", "RR_DOOR")
+  canfd_wheel_speeds: tuple[str, ...] = ("WHL_SpdFLVal", "WHL_SpdFRVal", "WHL_SpdRLVal", "WHL_SpdRRVal")
+
+
+SENSOR = SensorConfig()
+
+
+@dataclass(frozen=True, slots=True)
+class SteeringConfig:
+  pressed_frames: int = 5
+  eps_error_frames: int = 100
+  low_speed_cutoff_mps: float = 10.0
+  alert_on_margin_mps: float = 2.0
+  alert_off_margin_mps: float = 4.0
+
+
+STEERING = SteeringConfig()
 
 
 class CarState(CarStateBase):

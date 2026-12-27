@@ -1,52 +1,68 @@
 """Acknowledged APRK handoff for Hyundai CAN-FD turn signals."""
 
 import math
-from dataclasses import dataclass
-from types import SimpleNamespace
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from opendbc.car import CanData
 from opendbc.car.crc import CRC8J1850, CRC16_XMODEM
 
-STALK = SimpleNamespace(
-  addr=0x3C1,
-  size=8,
-  crc_xor=0x65,
-)
 
-SPAS = SimpleNamespace(
-  indicator_addr=0x16A,
-  direction_values={None: 0, "left": 0x60, "right": 0x80},
-  crc_xor={24: 0x819D, 32: 0x9F5B},
-  counter_modulus=256,
-  stock_max_age_s=0.1,
-  stock_ready_count=10,
-  stock_count_limit=20,
-  update_timeout_s=0.2,
-  min_duration_s=0.1,
-  max_duration_s=10.0,
-  send_interval_s=0.02,
-  max_request_length=100,
-)
-SPAS.sizes = {0x165: 24, SPAS.indicator_addr: 32}
+@dataclass(frozen=True, slots=True)
+class StalkConfig:
+  addr: int = 0x3C1
+  size: int = 8
+  crc_xor: int = 0x65
 
-APRK = SimpleNamespace(
-  request_addr=0x7B1,
-  response_addr=0x7B9,
-  extended=bytes.fromhex("0210030000000000"),
-  disable=bytes.fromhex("0328030100000000"),
-  enable=bytes.fromhex("0328000100000000"),
-  default=bytes.fromhex("0210010000000000"),
-  present=bytes.fromhex("023e800000000000"),
-  extended_ack=b"\x50\x03",
-  disable_ack=b"\x68\x03",
-  enable_ack=b"\x68\x00",
-  default_ack=b"\x50\x01",
-  negative_response=b"\x7f",
-  ack_timeout_s=0.4,
-  keepalive_interval_s=1.0,
-  restore_timeout_s=1.0,
-  max_restore_attempts=3,
-)
+
+STALK = StalkConfig()
+
+
+@dataclass(frozen=True, slots=True)
+class SpasConfig:
+  indicator_addr: int = 0x16A
+  direction_values: Mapping[str | None, int] = field(default_factory=lambda: MappingProxyType({None: 0, "left": 0x60, "right": 0x80}))
+  crc_xor: Mapping[int, int] = field(default_factory=lambda: MappingProxyType({24: 0x819D, 32: 0x9F5B}))
+  counter_modulus: int = 256
+  stock_max_age_s: float = 0.1
+  stock_ready_count: int = 10
+  stock_count_limit: int = 20
+  update_timeout_s: float = 0.2
+  min_duration_s: float = 0.1
+  max_duration_s: float = 10.0
+  send_interval_s: float = 0.02
+  max_request_length: int = 100
+  sizes: Mapping[int, int] = field(init=False)
+
+  def __post_init__(self):
+    object.__setattr__(self, "sizes", MappingProxyType({0x165: 24, self.indicator_addr: 32}))
+
+
+SPAS = SpasConfig()
+
+
+@dataclass(frozen=True, slots=True)
+class AprkConfig:
+  request_addr: int = 0x7B1
+  response_addr: int = 0x7B9
+  extended: bytes = bytes.fromhex("0210030000000000")
+  disable: bytes = bytes.fromhex("0328030100000000")
+  enable: bytes = bytes.fromhex("0328000100000000")
+  default: bytes = bytes.fromhex("0210010000000000")
+  present: bytes = bytes.fromhex("023e800000000000")
+  extended_ack: bytes = b"\x50\x03"
+  disable_ack: bytes = b"\x68\x03"
+  enable_ack: bytes = b"\x68\x00"
+  default_ack: bytes = b"\x50\x01"
+  negative_response: bytes = b"\x7f"
+  ack_timeout_s: float = 0.4
+  keepalive_interval_s: float = 1.0
+  restore_timeout_s: float = 1.0
+  max_restore_attempts: int = 3
+
+
+APRK = AprkConfig()
 
 
 def compatible(fingerprint, bus: int) -> bool:

@@ -1,5 +1,5 @@
 import math
-from types import SimpleNamespace
+from dataclasses import dataclass
 
 from opendbc.can import CANParser
 from opendbc.car import Bus, structs
@@ -9,23 +9,37 @@ from opendbc.car.hyundai.values import DBC, HyundaiFlags, HyundaiExFlags
 from openpilot.common.params import Params
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 
-RADAR = SimpleNamespace(
-  classic=SimpleNamespace(start_addr=0x500, msg_count=32),
-  canfd_group1=SimpleNamespace(start_addr=0x210, msg_count=16),  # Two tracks per message.
-  canfd_group2=SimpleNamespace(start_addr=0x3A5, msg_count=32),
-  frequency_hz=20,
-  first_track_id=32,
-  valid_states=(3, 4),
-  valid_count_threshold=10,
-)
 
-SCC = SimpleNamespace(
-  track_id=0,
-  frequency_hz=50,
-  max_distance_m=150,
-  max_distance_jump_m=3,
-  max_speed_jump_mps=1,
-)
+@dataclass(frozen=True, slots=True)
+class RadarLayoutConfig:
+  start_addr: int
+  msg_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class RadarConfig:
+  classic: RadarLayoutConfig = RadarLayoutConfig(start_addr=0x500, msg_count=32)
+  canfd_group1: RadarLayoutConfig = RadarLayoutConfig(start_addr=0x210, msg_count=16)  # Two tracks per message.
+  canfd_group2: RadarLayoutConfig = RadarLayoutConfig(start_addr=0x3A5, msg_count=32)
+  frequency_hz: int = 20
+  first_track_id: int = 32
+  valid_states: tuple[int, ...] = (3, 4)
+  valid_count_threshold: int = 10
+
+
+RADAR = RadarConfig()
+
+
+@dataclass(frozen=True, slots=True)
+class SccConfig:
+  track_id: int = 0
+  frequency_hz: int = 50
+  max_distance_m: int = 150
+  max_distance_jump_m: int = 3
+  max_speed_jump_mps: int = 1
+
+
+SCC = SccConfig()
 
 # POC for parsing corner radars: https://github.com/commaai/openpilot/pull/24221/
 

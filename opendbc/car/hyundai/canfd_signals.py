@@ -1,18 +1,25 @@
-from types import SimpleNamespace
+from dataclasses import dataclass
 
 from opendbc.can.parser import CANParser
 
-BLINKER = SimpleNamespace(
-  lamp_msg="BLINKERS",
-  alt_lamp_msg="BLINKERS_ALT",
-  stalk_msg="BLINKER_STALKS",
-  lamp_fields=("LEFT_LAMP", "RIGHT_LAMP", "LEFT_LAMP_ALT", "RIGHT_LAMP_ALT"),
-  stalk_fields=("LEFT_BLINKER", "RIGHT_BLINKER", "LEFT_BLINKER_TAP", "RIGHT_BLINKER_TAP"),
-  lamp_max_age_ns=300_000_000,
-  stalk_max_age_ns=500_000_000,
-  counter_modulus=256,
-)
-BLINKER.messages = (BLINKER.lamp_msg, BLINKER.alt_lamp_msg, BLINKER.stalk_msg)
+
+@dataclass(frozen=True, slots=True)
+class BlinkerConfig:
+  lamp_msg: str = "BLINKERS"
+  alt_lamp_msg: str = "BLINKERS_ALT"
+  stalk_msg: str = "BLINKER_STALKS"
+  lamp_fields: tuple[str, ...] = ("LEFT_LAMP", "RIGHT_LAMP", "LEFT_LAMP_ALT", "RIGHT_LAMP_ALT")
+  stalk_fields: tuple[str, ...] = ("LEFT_BLINKER", "RIGHT_BLINKER", "LEFT_BLINKER_TAP", "RIGHT_BLINKER_TAP")
+  lamp_max_age_ns: int = 300_000_000
+  stalk_max_age_ns: int = 500_000_000
+  counter_modulus: int = 256
+
+  @property
+  def messages(self) -> tuple[str, ...]:
+    return (self.lamp_msg, self.alt_lamp_msg, self.stalk_msg)
+
+
+BLINKER = BlinkerConfig()
 
 
 def fresh_values(parser: CANParser, name: str, signal: str, max_age_ns: int) -> dict[str, float] | None:

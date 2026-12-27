@@ -1,10 +1,9 @@
-from types import SimpleNamespace
-
 import pytest
 
 from opendbc.can import CANPacker
 from opendbc.car import Bus, structs
 from opendbc.car.hyundai import carstate, hyundaicanfd
+from opendbc.car.hyundai.tests.fixtures import AdrvState, CanBuses
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
 
 
@@ -12,8 +11,8 @@ from opendbc.car.hyundai.values import CAR, HyundaiFlags
 def test_lfahda_cluster_preserves_camera_warnings(long_active, lat_active):
   packer = CANPacker("hyundai_canfd_generated")
   control = structs.CarControl(longActive=long_active, latActive=lat_active)
-  state = SimpleNamespace(lfahda_cluster_info=None)
-  can = SimpleNamespace(ECAN=0)
+  state = AdrvState(out=structs.CarState())
+  can = CanBuses()
   assert hyundaicanfd.create_lfahda_cluster(packer, control, state, can) == []
 
   # Hands-off, fault, automatic deactivation, independent sound, then clear.
@@ -45,7 +44,7 @@ def test_lfahda_warnings_expire_until_a_valid_camera_frame(monkeypatch):
   def step(stamp, frames):
     cam.update([(stamp, frames)])
     state.update(parsers)
-    [(_, data, _)] = hyundaicanfd.create_lfahda_cluster(tx, control, state, SimpleNamespace(ECAN=0))
+    [(_, data, _)] = hyundaicanfd.create_lfahda_cluster(tx, control, state, CanBuses())
     raw = int.from_bytes(data, "little")
     assert ((raw >> 30) & 3, (raw >> 47) & 3) == (2, 2)
     return (raw >> 32) & 7, (raw >> 51) & 7, (raw >> 49) & 3

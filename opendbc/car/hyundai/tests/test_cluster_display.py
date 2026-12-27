@@ -1,18 +1,29 @@
-from types import SimpleNamespace
+from collections.abc import Callable
+from dataclasses import dataclass
 
 import pytest
 
 from opendbc.can import CANPacker, CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.hyundai import carstate, hyundaicanfd
+from opendbc.car.hyundai.tests.fixtures import AdrvState, CanBuses, SpeedLimiterStub
 from opendbc.car.hyundai.values import CAR, HyundaiFlags, HyundaiExFlags
+
+
+@dataclass(frozen=True, slots=True)
+class ClusterFixture:
+  emit: Callable
+  emit_messages: Callable
+  navigation: SpeedLimiterStub
+  control: structs.CarControl
+  state: AdrvState
+  cp: structs.CarParams
 
 
 @pytest.fixture
 def cluster(monkeypatch):
-  navigation = SimpleNamespace(active=False)
-  monkeypatch.setattr(hyundaicanfd.SpeedLimiter, 'instance',
-                      lambda: SimpleNamespace(recv=lambda: None, get_active=lambda: navigation.active))
+  navigation = SpeedLimiterStub()
+  monkeypatch.setattr(hyundaicanfd.SpeedLimiter, 'instance', lambda: navigation)
 
   packer = CANPacker('hyundai_canfd_generated')
   definition = packer.dbc.name_to_msg['CCNC_0x161']
@@ -20,20 +31,13 @@ def cluster(monkeypatch):
   stock.update(ALERTS_1=11, ALERTS_3=18, LANE_HIGHLIGHT=5, LANE_HIGHLIGHT_DISTANCE=123.4)
   out = structs.CarState()
   out.cruiseState.available = True
-  state = SimpleNamespace(out=out, ccnc_msg_161=stock, ccnc_msg_162=None, ccnc_display_updates=set(), adrv_msg_160=None,
-                          ccnc_display=hyundaicanfd.CcncDisplay(),
-                          adrv_msg_1ea=None, lfahda_cluster_info=None, cruise_buttons_msg=None,
-                          leftLnPosition=1.7, rightLnPosition=1.7, leftLnQualStat=2, rightLnQualStat=2,
-                          left_lane_line_warning=hyundaicanfd.LaneLineWarning(),
-                          right_lane_line_warning=hyundaicanfd.LaneLineWarning(),
-                          left_lane_line_visibility=hyundaicanfd.LaneLineVisibility(),
-                          right_lane_line_visibility=hyundaicanfd.LaneLineVisibility())
+  state = AdrvState(out=out, ccnc_msg_161=stock, leftLnPosition=1.7, rightLnPosition=1.7, leftLnQualStat=2, rightLnQualStat=2)
   control = structs.CarControl(enabled=True)
   cp = structs.CarParams(flags=int(HyundaiFlags.CANFD_CAMERA_SCC), exFlags=int(HyundaiExFlags.CCNC))
 
   def emit_messages(frame):
     return hyundaicanfd.create_adrv_messages(packer, cp, control, state, None,
-                                            SimpleNamespace(ECAN=0, CAM=2), frame, 80, control.hudControl)
+                                            CanBuses(), frame, 80, control.hudControl)
 
   def emit(frame=5, expected_alerts=(11, 18)):
     original = stock.copy()
@@ -48,7 +52,7 @@ def cluster(monkeypatch):
     assert (values['ALERTS_1'], values['ALERTS_3']) == expected_alerts
     return values
 
-  return SimpleNamespace(emit=emit, emit_messages=emit_messages, navigation=navigation, control=control, state=state, cp=cp)
+  return ClusterFixture(emit=emit, emit_messages=emit_messages, navigation=navigation, control=control, state=state, cp=cp)
 
 
 def test_ccnc_162_preserves_stock_hdp_icon(cluster):
@@ -84,7 +88,7 @@ def test_ccnc_replaces_each_fresh_camera_display_frame_once(cluster, monkeypatch
   parsers = state.get_can_parsers(cp)
   cam = parsers[Bus.cam]
   packer = CANPacker(cam.dbc_name)
-  can = SimpleNamespace(ECAN=0, CAM=cam.bus)
+  can = CanBuses(CAM=cam.bus)
 
   def emit(frame):
     return hyundaicanfd.create_adrv_messages(packer, cp, cluster.control, state, None, can, frame, 80, cluster.control.hudControl)

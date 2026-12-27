@@ -1,19 +1,31 @@
-from types import SimpleNamespace
+from collections.abc import Callable
+from dataclasses import dataclass
+from unittest.mock import Mock
 
 import pytest
 
 from openpilot.cereal import log
-from opendbc.can import CANPacker
+from opendbc.can import CANPacker, CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.hyundai import hyundaicanfd
 from opendbc.car.hyundai.canfd_signals import BLINKER, BlinkerStalk
 from opendbc.car.hyundai.carstate import CarState
+from opendbc.car.hyundai.tests.fixtures import AdrvState, CanBuses, SpeedLimiterStub
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
+
+
+@dataclass(frozen=True, slots=True)
+class BlinkerFixture:
+  state: CarState
+  parser: CANParser
+  alt: CANParser
+  msg: Callable
+  step: Callable
 
 
 @pytest.fixture
 def blinkers(monkeypatch):
-  monkeypatch.setattr(hyundaicanfd, "Params", lambda: SimpleNamespace(get_bool=lambda _: False))
+  monkeypatch.setattr(hyundaicanfd, "Params", lambda: Mock(get_bool=lambda _: False))
   car = CAR.KIA_EV6
   cp = structs.CarParams(carFingerprint=str(car), flags=int(car.config.flags | HyundaiFlags.CANFD_ALT_BUTTONS))
   state = CarState.__new__(CarState)
@@ -32,7 +44,7 @@ def blinkers(monkeypatch):
     state._update_canfd_blinkers(parser, ret)
     return ret
 
-  return SimpleNamespace(state=state, parser=parser, alt=parsers[Bus.alt], msg=msg, step=step)
+  return BlinkerFixture(state=state, parser=parser, alt=parsers[Bus.alt], msg=msg, step=step)
 
 
 def test_lamps_prefer_fresh_standard_frames_and_fall_back_to_alt(blinkers):
@@ -84,19 +96,21 @@ def test_stalk_alias_and_wrong_payload_size_are_ignored(blinkers):
   ("CRUISE_BUTTONS", 2, True, True, False), ("CRUISE_BUTTONS", 4, True, True, False),
 ])
 def test_adrv_omits_rejected_camera_button_copies(monkeypatch, name, button, lka, longitudinal, expected):
-  monkeypatch.setattr(hyundaicanfd.SpeedLimiter, "instance",
-                      lambda: SimpleNamespace(recv=lambda: None, get_active=lambda: False))
+  monkeypatch.setattr(hyundaicanfd.SpeedLimiter, "instance", SpeedLimiterStub)
   packer = CANPacker("hyundai_canfd_generated")
   definition = packer.dbc.name_to_msg[name]
   stock = dict.fromkeys(definition.sigs, 0)
   stock["CRUISE_BUTTONS"] = button
-  state = SimpleNamespace(out=structs.CarState(), MainMode_ACC=False, cruise_btns_msg_canfd=name, cruise_buttons_msg=stock,
-                          lfahda_cluster_info={"HDA_CntrlModSta": 0, "HDA_LFA_SymSta": 0},
-                          adrv_msg_1ea=None, adrv_msg_160=None, ccnc_msg_161=None, ccnc_msg_162=None)
+  state = AdrvState(
+    out=structs.CarState(),
+    cruise_btns_msg_canfd=name,
+    cruise_buttons_msg=stock,
+    lfahda_cluster_info={"HDA_CntrlModSta": 0, "HDA_LFA_SymSta": 0},
+  )
   flags = HyundaiFlags.CANFD_CAMERA_SCC | (HyundaiFlags.CANFD_LKA_STEER_MSG if lka else 0)
   cp = structs.CarParams(flags=int(flags), openpilotLongitudinalControl=longitudinal)
   control = structs.CarControl(enabled=True)
-  messages = hyundaicanfd.create_adrv_messages(packer, cp, control, state, None, SimpleNamespace(ECAN=0, CAM=2),
+  messages = hyundaicanfd.create_adrv_messages(packer, cp, control, state, None, CanBuses(),
                                                2, 80, control.hudControl)
   assert len(messages) == int(expected)
   if expected:
@@ -108,14 +122,11 @@ def test_adrv_omits_rejected_camera_button_copies(monkeypatch, name, button, lka
 
 
 def test_adrv_keeps_signal_until_crossing_and_releases_on_cancel(monkeypatch):
-  monkeypatch.setattr(hyundaicanfd.SpeedLimiter, "instance",
-                      lambda: SimpleNamespace(recv=lambda: None, get_active=lambda: False))
+  monkeypatch.setattr(hyundaicanfd.SpeedLimiter, "instance", SpeedLimiterStub)
   packer = CANPacker("hyundai_canfd_generated")
   definition = packer.dbc.name_to_msg["ADRV_0x1ea"]
   stock = dict.fromkeys(definition.sigs, 0)
-  state = SimpleNamespace(out=structs.CarState(), blinker_hold=hyundaicanfd.BlinkerHold(),
-                          adrv_msg_1ea=stock, lfahda_cluster_info=None, cruise_buttons_msg=None, adrv_msg_160=None,
-                          ccnc_msg_161=None, ccnc_msg_162=None)
+  state = AdrvState(out=structs.CarState(), adrv_msg_1ea=stock)
   cp = structs.CarParams(flags=int(HyundaiFlags.CANFD_CAMERA_SCC))
   control = structs.CarControl(enabled=True, latActive=True)
   model = log.ModelDataV2.new_message()
@@ -125,7 +136,7 @@ def test_adrv_keeps_signal_until_crossing_and_releases_on_cancel(monkeypatch):
     model.meta.desire = desire
     lines[1].y, lines[2].y = [left], [right]
     messages = hyundaicanfd.create_adrv_messages(packer, cp, control, state, model,
-                                               SimpleNamespace(ECAN=0, CAM=2), 5, 80, control.hudControl)
+                                               CanBuses(), 5, 80, control.hudControl)
     [(address, data, bus)] = messages
     assert (address, bus) == (0x1EA, 0)
     assert definition.sigs["CHECKSUM"].get_raw_value(data) == hyundaicanfd.hkg_can_fd_checksum(address, None, bytearray(data))
@@ -151,7 +162,7 @@ def test_adrv_keeps_signal_until_crossing_and_releases_on_cancel(monkeypatch):
 def test_existing_spas_encoder_preserves_direction_and_bus(left, right, direction):
   packer = CANPacker("hyundai_canfd_generated")
   control = structs.CarControl(leftBlinker=left, rightBlinker=right)
-  spas1, spas2 = hyundaicanfd.create_spas_messages(packer, control, SimpleNamespace(ECAN=1))
+  spas1, spas2 = hyundaicanfd.create_spas_messages(packer, control, CanBuses(ECAN=1))
   assert (spas1[0], len(spas1[1]), spas1[2]) == (0x165, 24, 1)
   assert (spas2[0], len(spas2[1]), spas2[2]) == (0x16A, 32, 1)
   assert packer.dbc.addr_to_msg[0x16A].sigs["BLINKER_CONTROL"].get_raw_value(spas2[1]) == direction

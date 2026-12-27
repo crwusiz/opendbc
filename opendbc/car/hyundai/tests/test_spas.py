@@ -1,3 +1,6 @@
+from dataclasses import FrozenInstanceError, replace
+from types import MappingProxyType
+
 import pytest
 
 from opendbc.car.hyundai import spas
@@ -44,6 +47,14 @@ def become_active(session, **kwargs):
   assert frames == [spas.frame(0x165, 4, None, session.bus), spas.frame(0x16A, 40, "left", session.bus)]
   assert session.state == "active"
   return now + 0.16
+
+
+def test_indicator_address_and_sizes_stay_in_sync():
+  alternate = replace(SPAS, indicator_addr=0x16B)
+  assert alternate.sizes == {0x165: 24, 0x16B: 32}
+  assert SPAS.sizes == {0x165: 24, 0x16A: 32}
+  pytest.raises(FrozenInstanceError, setattr, alternate, "indicator_addr", 0x16A)
+  assert isinstance(alternate.sizes, MappingProxyType)
 
 
 def test_wire_layout_and_compatible_fingerprint():

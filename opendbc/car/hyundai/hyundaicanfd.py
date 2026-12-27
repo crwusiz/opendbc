@@ -1,6 +1,8 @@
 import copy
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from math import isfinite
-from types import SimpleNamespace
+from types import MappingProxyType
 
 import numpy as np
 
@@ -17,86 +19,114 @@ LaneChangeState = log.LaneChangeState
 LaneChangeDirection = log.LaneChangeDirection
 TurnDirection = log.Desire
 
-BLINK_HOLD = SimpleNamespace(
-  cross_near_m=1.0,
-  cross_jump_m=1.5,
-  release_progress=0.6,
-)
 
-LANE_LINE = SimpleNamespace(
-  valid_colors=(1, 2, 3),
-  color_factor=10,
-  dashed_types=(0, 5),
-  hide_frames=round(1.0 / DT_CTRL),
-  hide_probability=float(np.float32(0.08)),
-  show_probability=float(np.float32(0.12)),
-  clear_frames=round(0.7 / DT_CTRL),
-  flash_frames=50,
-  unseen=14,  # Ordinary absence, distinct from the off phase of a departure warning.
-  departure_off=1,
-  warning=4,
-  dashed=8,
-  dashed_available=10,
-  solid=2,
-  solid_available=6,
-  curvature_step_deg=3,
-  max_curvature=15,
-)
+@dataclass(frozen=True, slots=True)
+class BlinkHoldConfig:
+  cross_near_m: float = 1.0
+  cross_jump_m: float = 1.5
+  release_progress: float = 0.6
 
-LANE_POSITION = SimpleNamespace(
-  center=15,
-  span=30,
-  half_width_m=1.7,
-  valid_quality=(2, 3),
-  invalid_position_m=2.0248375,
-)
 
-CCNC = SimpleNamespace(
-  display_addr=0x161,
-  radar_addr=0x162,
-  hdp_icon_cars=(CAR.HYUNDAI_IONIQ5_PE, CAR.HYUNDAI_GRANDEUR_GN7, CAR.KIA_EV4),
-)
+BLINK_HOLD = BlinkHoldConfig()
 
-BACKGROUND = SimpleNamespace(
-  traffic={1: 5, 2: 8},  # Steady red and green observed on the IONIQ 5 PE cluster.
-  green_frames=round(2.0 / DT_CTRL),
-  hazard=6,
-  turn_signal=4,
-  enabled=1,
-  available=3,
-  off=7,
-)
 
-ALERT = SimpleNamespace(
-  engage_popup=19,
-  disengage_popup=21,
-  popup_frames=round(2.0 / DT_CTRL),
-  chime_frames=round(1.0 / DT_CTRL),
-  hands_on_2=(1, 2),
-  hands_on_3=26,
-  preserve_sounds_2=(7, 8, 9, 10, 14, 21),
-  hide_daw_2=(1, 2, 5, 6, 10, 21, 22),
-  suppress_2=(5, 6, 22),
-  suppress_3=(3, 4, 17, 19, 20, 27, 28),
-  suppress_5=(1, 3, 4, 5),
-  events_4={
+@dataclass(frozen=True, slots=True)
+class LaneLineConfig:
+  valid_colors: tuple[int, ...] = (1, 2, 3)
+  color_factor: int = 10
+  dashed_types: tuple[int, ...] = (0, 5)
+  hide_frames: int = round(1.0 / DT_CTRL)
+  hide_probability: float = float(np.float32(0.08))
+  show_probability: float = float(np.float32(0.12))
+  clear_frames: int = round(0.7 / DT_CTRL)
+  flash_frames: int = 50
+  unseen: int = 14  # Ordinary absence, distinct from the off phase of a departure warning.
+  departure_off: int = 1
+  warning: int = 4
+  dashed: int = 8
+  dashed_available: int = 10
+  solid: int = 2
+  solid_available: int = 6
+  curvature_step_deg: int = 3
+  max_curvature: int = 15
+
+
+LANE_LINE = LaneLineConfig()
+
+
+@dataclass(frozen=True, slots=True)
+class LanePositionConfig:
+  center: int = 15
+  span: int = 30
+  half_width_m: float = 1.7
+  valid_quality: tuple[int, ...] = (2, 3)
+  invalid_position_m: float = 2.0248375
+
+
+LANE_POSITION = LanePositionConfig()
+
+
+@dataclass(frozen=True, slots=True)
+class CcncConfig:
+  display_addr: int = 0x161
+  radar_addr: int = 0x162
+  hdp_icon_cars: tuple[CAR, ...] = (CAR.HYUNDAI_IONIQ5_PE, CAR.HYUNDAI_GRANDEUR_GN7, CAR.KIA_EV4)
+
+
+CCNC = CcncConfig()
+
+
+@dataclass(frozen=True, slots=True)
+class BackgroundConfig:
+  traffic: Mapping[int, int] = field(default_factory=lambda: MappingProxyType({1: 5, 2: 8}))  # Steady red and green observed on the IONIQ 5 PE cluster.
+  green_frames: int = round(2.0 / DT_CTRL)
+  hazard: int = 6
+  turn_signal: int = 4
+  enabled: int = 1
+  available: int = 3
+  off: int = 7
+
+
+BACKGROUND = BackgroundConfig()
+
+
+@dataclass(frozen=True, slots=True)
+class AlertConfig:
+  engage_popup: int = 19
+  disengage_popup: int = 21
+  popup_frames: int = round(2.0 / DT_CTRL)
+  chime_frames: int = round(1.0 / DT_CTRL)
+  hands_on_2: tuple[int, ...] = (1, 2)
+  hands_on_3: int = 26
+  preserve_sounds_2: tuple[int, ...] = (7, 8, 9, 10, 14, 21)
+  hide_daw_2: tuple[int, ...] = (1, 2, 5, 6, 10, 21, 22)
+  suppress_2: tuple[int, ...] = (5, 6, 22)
+  suppress_3: tuple[int, ...] = (3, 4, 17, 19, 20, 27, 28)
+  suppress_5: tuple[int, ...] = (1, 3, 4, 5)
+  events_4: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({
     "speedTooHigh": 83,
     **dict.fromkeys(("controlsMismatch", "canError", "canBusMissing", "vehicleSensorsInvalid", "relayMalfunction",
                      "locationdPermanentError", "paramsdPermanentError"), 147),
-  },
-  check_surroundings=18,
-  double_chime=2,
-)
+  }))
+  check_surroundings: int = 18
+  double_chime: int = 2
 
-RADAR = SimpleNamespace(
-  sensors={"ff": "FF", "lf": "LF", "rf": "RF", "lr": "LR", "rr": "RR"},
-  blink_pairs=(("LR_DETECT", "LR_DETECT_DISTANCE"), ("RR_DETECT", "RR_DETECT_DISTANCE")),
-  display_distance_m=30.0,
-  min_distance_m=14.0,
-  max_interval_frames=100,
-  gray_car=3,
-  white_car=4,
-)
+
+ALERT = AlertConfig()
+
+
+@dataclass(frozen=True, slots=True)
+class RadarConfig:
+  sensors: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({"ff": "FF", "lf": "LF", "rf": "RF", "lr": "LR", "rr": "RR"}))
+  blink_pairs: tuple[tuple[str, str], ...] = (("LR_DETECT", "LR_DETECT_DISTANCE"), ("RR_DETECT", "RR_DETECT_DISTANCE"))
+  display_distance_m: float = 30.0
+  min_distance_m: float = 14.0
+  max_interval_frames: int = 100
+  gray_car: int = 3
+  white_car: int = 4
+
+
+RADAR = RadarConfig()
 
 
 class CcncDisplay:

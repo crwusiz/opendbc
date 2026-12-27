@@ -1,7 +1,32 @@
 import math
-from types import SimpleNamespace
+from dataclasses import dataclass, field
 
 from opendbc.car.hyundai.navi_state import NAVI, NaviState
+
+
+@dataclass(slots=True)
+class SignalTimes:
+  ts_nanos: dict[str, dict[str, int]]
+  last_update_nanos: int = 0
+
+
+@dataclass(slots=True, repr=False)
+class NavigationOutput:
+  """Keep the computed values at Python precision until CAN serialization."""
+  speedLimit: float = 0.
+  vEgo: float = 0.
+  speedLimitDistance: float = field(init=False)
+  speedBumpDistance: float = field(init=False)
+  schoolZoneActive: bool = field(init=False)
+  naviAvailable: bool = field(init=False)
+  naviActive: bool = field(init=False)
+  naviSectionActive: bool = field(init=False)
+  naviSpeed: float = field(init=False)
+  naviCurveDistance: float = field(init=False)
+  naviCurveSpeed: float = field(init=False)
+  naviCurveCurvature: float = field(init=False)
+  naviCurveRouteActive: bool = field(init=False)
+  naviCurveRouteState: int = field(init=False)
 
 
 def _navi_state():
@@ -12,7 +37,7 @@ def _navi_state():
 
 
 def _ret(speed_limit=100.0):
-  return SimpleNamespace(speedLimit=speed_limit)
+  return NavigationOutput(speedLimit=speed_limit)
 
 
 def test_curve_tuning_defaults():
@@ -25,7 +50,7 @@ def test_curve_tuning_defaults():
 
 def test_camera_warning_distance_counts_down_from_its_initial_target():
   state = NaviState()
-  ret = SimpleNamespace(vEgo=10.0, speedLimit=50.0)
+  ret = NavigationOutput(vEgo=10.0, speedLimit=50.0)
   state.update_speed_limit(ret, True)
   assert ret.speedLimitDistance == 300.0
   for _ in range(100):
@@ -39,14 +64,14 @@ def test_corrected_camera_offset_reorders_upcoming_cameras():
   state._add_event("camera", 40, 0, 110)
   state._add_event("camera", 60, 0, 118)
   ret = _ret()
-  assert state._update_events(SimpleNamespace(ts_nanos={}), ret, False)
+  assert state._update_events(SignalTimes(ts_nanos={}), ret, False)
   assert (state.camera_target, ret.speedLimit, ret.naviSpeed) == (110, 40, 40)
 
 
 def test_navi_range_average_holds_section_until_zero():
   state = _navi_state()
-  cp = SimpleNamespace(ts_nanos={"Hud_Navi_V2_POS_PE": {"RangeAvgSpeed": 1_000_000_000}},
-                       last_update_nanos=1_100_000_000)
+  cp = SignalTimes(ts_nanos={"Hud_Navi_V2_POS_PE": {"RangeAvgSpeed": 1_000_000_000}},
+                   last_update_nanos=1_100_000_000)
   ret = _ret()
 
   assert not state._update_events(cp, ret, True)
@@ -64,8 +89,8 @@ def test_navi_range_average_holds_section_until_zero():
 
 def test_navi_stale_range_average_releases_section():
   state = _navi_state()
-  cp = SimpleNamespace(ts_nanos={"Hud_Navi_V2_POS_PE": {"RangeAvgSpeed": 1_000_000_000}},
-                       last_update_nanos=1_000_000_000)
+  cp = SignalTimes(ts_nanos={"Hud_Navi_V2_POS_PE": {"RangeAvgSpeed": 1_000_000_000}},
+                   last_update_nanos=1_000_000_000)
   ret = _ret()
 
   assert not state._update_events(cp, ret, True)
@@ -80,8 +105,8 @@ def test_navi_range_average_does_not_keep_regular_cap_in_school_zone():
   state.speed_zone_active = True
   state.speed_zone_speed = 100
   state.position["RangeAvgSpeed"] = 25
-  cp = SimpleNamespace(ts_nanos={"Hud_Navi_V2_POS_PE": {"RangeAvgSpeed": 1_000_000_000}},
-                       last_update_nanos=1_000_000_000)
+  cp = SignalTimes(ts_nanos={"Hud_Navi_V2_POS_PE": {"RangeAvgSpeed": 1_000_000_000}},
+                   last_update_nanos=1_000_000_000)
   ret = _ret(30.0)
 
   assert not state._update_events(cp, ret, True)
@@ -91,7 +116,7 @@ def test_navi_range_average_does_not_keep_regular_cap_in_school_zone():
 
 def test_navi_availability_only_requires_receiving_0x4be():
   state = _navi_state()
-  cp = SimpleNamespace(ts_nanos={"Hud_Navi_V2_PROLONG_E": {"Value": 1}})
+  cp = SignalTimes(ts_nanos={"Hud_Navi_V2_PROLONG_E": {"Value": 1}})
   ret = _ret(0.0)
 
   assert not state._update_events(cp, ret, False)
@@ -123,7 +148,7 @@ def test_navi_school_zone_is_blocked_by_controlled_access_link_class():
       "Update": 1,
       "ProfileType": 16,
     }
-    cp = SimpleNamespace(ts_nanos={"Hud_Navi_V2_PROLONG_E": {"Value": 1}})
+    cp = SignalTimes(ts_nanos={"Hud_Navi_V2_PROLONG_E": {"Value": 1}})
     ret = _ret(30.0)
 
     assert not state._update_events(cp, ret, True)
@@ -142,7 +167,7 @@ def test_navi_speed_bump_is_blocked_on_controlled_access_road():
       "Update": 1,
       "ProfileType": 16,
     }
-    cp = SimpleNamespace(ts_nanos={"Hud_Navi_V2_PROLONG_E": {"Value": 1}})
+    cp = SignalTimes(ts_nanos={"Hud_Navi_V2_PROLONG_E": {"Value": 1}})
     ret = _ret()
 
     assert not state._update_events(cp, ret, False)
@@ -154,7 +179,7 @@ def test_30_kph_camera_distance_is_blocked_on_controlled_access_road():
   for road_class in (1, 2):
     state = NaviState()
     state.road_class = road_class
-    ret = SimpleNamespace(vEgo=20.0, speedLimit=30.0)
+    ret = NavigationOutput(vEgo=20.0, speedLimit=30.0)
 
     state.update_speed_limit(ret, speed_limit_cam=True)
 
@@ -188,7 +213,7 @@ def test_navi_curve_profile_publishes_reference_speed_and_distance():
     "Value0": 599,
     "ProfileType": 1,
   }
-  cp = SimpleNamespace(ts_nanos={"Hud_Navi_V2_PROSHORT_E_00": {"Value0": 1}})
+  cp = SignalTimes(ts_nanos={"Hud_Navi_V2_PROSHORT_E_00": {"Value0": 1}})
   ret = _ret(0.0)
 
   assert not state._update_events(cp, ret, False)
@@ -205,8 +230,8 @@ def test_navi_curve_releases_passed_apex_and_uses_following_spot():
     {"target": 100.0, "span": 10.0, "curvature": 0.01, "speed": 50.0},
     {"target": 140.0, "span": 10.0, "curvature": 0.004, "speed": 80.0},
   ]
-  ret = SimpleNamespace()
-  cp = SimpleNamespace(ts_nanos={})
+  ret = NavigationOutput()
+  cp = SignalTimes(ts_nanos={})
 
   state.total_distance = 100.0
   state._update_curve_profile(cp, ret)
@@ -222,8 +247,8 @@ def test_navi_curve_releases_passed_apex_and_uses_following_spot():
 def test_navi_curve_without_following_spot_releases_after_apex():
   state = _navi_state()
   state.curves = [{"target": 100.0, "span": 10.0, "curvature": 0.01, "speed": 50.0}]
-  ret = SimpleNamespace()
-  cp = SimpleNamespace(ts_nanos={})
+  ret = NavigationOutput()
+  cp = SignalTimes(ts_nanos={})
 
   state.total_distance = 100.1
   state._update_curve_profile(cp, ret)
@@ -245,7 +270,7 @@ def test_navi_route_recalculation_clears_curve_profile():
   state.curves = [{"target": 300.0, "curvature": 0.01, "speed": 50.0}]
   raw = bytes.fromhex("0000b8063110fdff")
   state.segment = {f"BYTE_{i + 1}": byte for i, byte in enumerate(raw)}
-  cp = SimpleNamespace(ts_nanos={"Hud_Navi_V2_SEG_E": {"BYTE_1": 2}})
+  cp = SignalTimes(ts_nanos={"Hud_Navi_V2_SEG_E": {"BYTE_1": 2}})
   ret = _ret(0.0)
 
   assert not state._update_events(cp, ret, False)
@@ -257,7 +282,7 @@ def test_navi_curve_route_state_tracks_calculated_route():
   state = _navi_state()
   raw = (1 << 22).to_bytes(8, "little")
   state.segment = {f"BYTE_{i + 1}": byte for i, byte in enumerate(raw)}
-  cp = SimpleNamespace(ts_nanos={"Hud_Navi_V2_SEG_E": {"BYTE_1": 1}})
+  cp = SignalTimes(ts_nanos={"Hud_Navi_V2_SEG_E": {"BYTE_1": 1}})
   ret = _ret(0.0)
 
   assert not state._update_events(cp, ret, False)

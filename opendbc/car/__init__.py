@@ -1,5 +1,6 @@
 # functions common among cars
 import numpy as np
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import ReprEnum, StrEnum, EnumType, auto
 from dataclasses import replace
@@ -24,7 +25,7 @@ def apply_hysteresis(val: float, val_steady: float, hyst_gap: float) -> float:
   return val_steady
 
 
-def create_button_events(cur_btn: int, prev_btn: int, buttons_dict: dict[int, structs.CarState.ButtonEvent.Type],
+def create_button_events(cur_btn: int, prev_btn: int, buttons_dict: Mapping[int, structs.CarState.ButtonEvent.Type],
                          unpressed_btn: int = 0) -> list[structs.CarState.ButtonEvent]:
   events: list[structs.CarState.ButtonEvent] = []
 

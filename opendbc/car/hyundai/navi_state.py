@@ -1,43 +1,46 @@
 import math
 from collections.abc import Mapping
-from types import SimpleNamespace
+from dataclasses import dataclass
 from typing import TypedDict
 
 from opendbc.car import DT_CTRL
 from opendbc.car.common.conversions import Conversions, UnitConverter
 
 
-NAVI = SimpleNamespace(
-  HDA_MSG="Hud_Navi_ISLW_PE",
-  POSITION_MSG="Hud_Navi_V2_POS_PE",
-  SEGMENT_MSG="Hud_Navi_V2_SEG_E",
-  PROFILE_SHORT_MSG="Hud_Navi_V2_PROSHORT_E_00",
-  PROFILE_MSG="Hud_Navi_V2_PROLONG_E",
-  WRAPPED_HDA_MSG="CANFD_HDA_INFO_364",
-  WRAPPED_PROFILE_MSG="CANFD_NAVI_PROFILE_093",
-  STATUS_MSG="CANFD_NAVI_STATUS_380",
-  STATUS_TIMEOUT_NS=1_000_000_000,
-  CAMERA_MATCH_MARGIN=40.0,
-  CAMERA_DISTANCE_PER_KPH=6.0,
-  MAX_EVENT_DISTANCE=2500.0,
-  PASSED_EVENT_DISTANCE=30.0,
-  MAX_EVENTS=32,
-  MAX_CURVES=64,
-  CAMERA_KINDS=(0, 1, 2),
-  CONTROLLED_ACCESS_LINK_CLASSES=(1, 2, 3),  # Freeway, IC, JC
-  CONTROLLED_ACCESS_ROAD_CLASSES=(1, 2),  # Freeway, arterial/city freeway
-  SCHOOL_ZONE_MAX_DISTANCE=1000.0,
-  POSITION_TIMEOUT_NS=1_000_000_000,
-  CURVE_MAX_DISTANCE=1500.0,
-  CURVE_DISTANCE_FACTOR=2.0,
-  CURVE_SHORT_SPOT_MAX_DISTANCE=10.0,
-  CURVE_SHORT_SPOT_MAX_SPEED=20.0,
-  CURVE_TARGET_LAT_ACCEL=1.9,
-  CURVE_SPEED_FACTOR=100,
-  CURVE_CONTROL_END=3,
-  CURVE_LOWER_LIMIT=30,
-  CURVE_DECEL_RATE=200,
-)
+@dataclass(frozen=True, slots=True)
+class NaviConfig:
+  HDA_MSG: str = "Hud_Navi_ISLW_PE"
+  POSITION_MSG: str = "Hud_Navi_V2_POS_PE"
+  SEGMENT_MSG: str = "Hud_Navi_V2_SEG_E"
+  PROFILE_SHORT_MSG: str = "Hud_Navi_V2_PROSHORT_E_00"
+  PROFILE_MSG: str = "Hud_Navi_V2_PROLONG_E"
+  WRAPPED_HDA_MSG: str = "CANFD_HDA_INFO_364"
+  WRAPPED_PROFILE_MSG: str = "CANFD_NAVI_PROFILE_093"
+  STATUS_MSG: str = "CANFD_NAVI_STATUS_380"
+  STATUS_TIMEOUT_NS: int = 1_000_000_000
+  CAMERA_MATCH_MARGIN: float = 40.0
+  CAMERA_DISTANCE_PER_KPH: float = 6.0
+  MAX_EVENT_DISTANCE: float = 2500.0
+  PASSED_EVENT_DISTANCE: float = 30.0
+  MAX_EVENTS: int = 32
+  MAX_CURVES: int = 64
+  CAMERA_KINDS: tuple[int, ...] = (0, 1, 2)
+  CONTROLLED_ACCESS_LINK_CLASSES: tuple[int, ...] = (1, 2, 3)  # Freeway, IC, JC
+  CONTROLLED_ACCESS_ROAD_CLASSES: tuple[int, ...] = (1, 2)  # Freeway, arterial/city freeway
+  SCHOOL_ZONE_MAX_DISTANCE: float = 1000.0
+  POSITION_TIMEOUT_NS: int = 1_000_000_000
+  CURVE_MAX_DISTANCE: float = 1500.0
+  CURVE_DISTANCE_FACTOR: float = 2.0
+  CURVE_SHORT_SPOT_MAX_DISTANCE: float = 10.0
+  CURVE_SHORT_SPOT_MAX_SPEED: float = 20.0
+  CURVE_TARGET_LAT_ACCEL: float = 1.9
+  CURVE_SPEED_FACTOR: int = 100
+  CURVE_CONTROL_END: int = 3
+  CURVE_LOWER_LIMIT: int = 30
+  CURVE_DECEL_RATE: int = 200
+
+
+NAVI = NaviConfig()
 
 
 class _NaviEvent(TypedDict):
@@ -424,10 +427,11 @@ class NaviState:
     if self.wrapped:
       if self.camera_status_event not in cameras:
         self.camera_status_event = None
-      if self.camera_status_event is None and speed_limit_cam:
+      if self.camera_status_event is None and speed_limit_cam and self.camera_status_target is not None:
+        max_target = self.camera_status_target + NAVI.CAMERA_MATCH_MARGIN
         self.camera_status_event = next((event for event in cameras
                                          if event["speed"] == self.camera_status_speed and
-                                         event["target"] <= self.camera_status_target + NAVI.CAMERA_MATCH_MARGIN), None)
+                                         event["target"] <= max_target), None)
       camera = self.camera_status_event
       if speed_limit_cam and self.can_control:
         ret.naviActive = True

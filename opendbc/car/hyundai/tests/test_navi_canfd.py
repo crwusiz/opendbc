@@ -1,5 +1,5 @@
 import math
-from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -8,6 +8,7 @@ from opendbc.car import Bus, structs
 from opendbc.car.hyundai import hyundaicanfd
 from opendbc.car.hyundai.carstate import CarState
 from opendbc.car.hyundai.navi_state import NAVI, NaviState
+from opendbc.car.hyundai.tests.fixtures import AdrvState, CanBuses, SpeedLimiterStub
 from opendbc.car.hyundai.values import CAR, HyundaiFlags, HyundaiExFlags
 
 
@@ -20,7 +21,7 @@ SECTION_HIGH = bytes.fromhex('b99cdd0001000000000010325010f1000000000000000000')
 
 
 def _parsers(monkeypatch, car=CAR.KIA_EV6):
-  monkeypatch.setattr(hyundaicanfd, 'Params', lambda: SimpleNamespace(get_bool=lambda key: False))
+  monkeypatch.setattr(hyundaicanfd, 'Params', lambda: Mock(get_bool=lambda key: False))
   cp = structs.CarParams(carFingerprint=str(car), flags=int(car.config.flags))
   return CarState.__new__(CarState).get_can_parsers_canfd(cp)
 
@@ -154,12 +155,10 @@ def test_stale_hda_warning_releases_fallback_and_allows_profile_bump():
                                           (30, '0000808a32300100'), (40, 'ffffffffffffffff'),
                                           (50, 'ffffffffffffffff'), (60, 'ffffffffffffffff')])
 def test_corner_radar_keepalive_retains_reference_payload(monkeypatch, frame, expected):
-  monkeypatch.setattr(hyundaicanfd.SpeedLimiter, 'instance',
-                      lambda: SimpleNamespace(recv=lambda: None, get_active=lambda: False))
-  cs = SimpleNamespace(out=structs.CarState(), lfahda_cluster_info=None, cruise_buttons_msg=None,
-                       adrv_msg_160=None, adrv_msg_1ea=None, ccnc_msg_161=None, ccnc_msg_162=None)
+  monkeypatch.setattr(hyundaicanfd.SpeedLimiter, 'instance', SpeedLimiterStub)
+  cs = AdrvState(out=structs.CarState())
   cp = structs.CarParams(flags=int(HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_LKA_STEER_MSG))
-  can = SimpleNamespace(ECAN=0, CAM=2)
+  can = CanBuses()
   control = structs.CarControl()
   messages = hyundaicanfd.create_adrv_messages(CANPacker('hyundai_canfd_generated'), cp, control, cs,
                                              None, can, frame, 80, control.hudControl)
@@ -276,22 +275,15 @@ def test_pv5_imperial_limits_are_converted_to_kph(monkeypatch):
   (False, True, True, True, 2),
 ])
 def test_cluster_navigation_icon_uses_native_navigation_availability(monkeypatch, native, external, main, enabled, expected):
-  monkeypatch.setattr(hyundaicanfd.SpeedLimiter, 'instance',
-                      lambda: SimpleNamespace(recv=lambda: None, get_active=lambda: external))
+  monkeypatch.setattr(hyundaicanfd.SpeedLimiter, 'instance', lambda: SpeedLimiterStub(active=external))
   packer = CANPacker('hyundai_canfd_generated')
   definition = packer.dbc.name_to_msg['CCNC_0x161']
   out = structs.CarState(naviAvailable=native)
   out.cruiseState.available = main
-  cs = SimpleNamespace(out=out, lfahda_cluster_info=None, cruise_buttons_msg=None, adrv_msg_160=None,
-                       ccnc_display=hyundaicanfd.CcncDisplay(),
-                       adrv_msg_1ea=None, ccnc_msg_162=None, ccnc_msg_161={key: 0 for key in definition.sigs}, ccnc_display_updates={0x161},
-                       left_lane_line_warning=hyundaicanfd.LaneLineWarning(),
-                       right_lane_line_warning=hyundaicanfd.LaneLineWarning(),
-                       left_lane_line_visibility=hyundaicanfd.LaneLineVisibility(),
-                       right_lane_line_visibility=hyundaicanfd.LaneLineVisibility())
+  cs = AdrvState(out=out, ccnc_msg_161={key: 0 for key in definition.sigs}, ccnc_display_updates={0x161})
   cp = structs.CarParams(flags=int(HyundaiFlags.CANFD_CAMERA_SCC), exFlags=int(HyundaiExFlags.CCNC))
   control = structs.CarControl(enabled=enabled)
   messages = hyundaicanfd.create_adrv_messages(packer, cp, control, cs, None,
-                                             SimpleNamespace(ECAN=0, CAM=2), 5, 80, control.hudControl)
+                                             CanBuses(), 5, 80, control.hudControl)
   assert len(messages) == 1
   assert definition.sigs['NAV_ICON'].get_raw_value(messages[0][1]) == expected

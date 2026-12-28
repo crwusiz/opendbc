@@ -179,9 +179,15 @@ class CcncDisplay:
     # The four sound channels belong to this camera frame. Never latch a previous chime.
     if not preserve_sounds:
       values["SOUNDS_1"] = 0
+      values["SOUNDS_4"] = 0
+
       if hands_on:
         values["SOUNDS_2"] = 0
-      values["SOUNDS_4"] = 0
+        if alert2 in ALERT.hands_on_2:
+          values["ALERTS_2"] = 0
+        if alert3 == ALERT.hands_on_3:
+          values["ALERTS_3"] = 0
+
     if alert3 in ALERT.suppress_3:
       values["ALERTS_3"] = 0
       if not preserve_sounds:

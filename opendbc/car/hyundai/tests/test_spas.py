@@ -96,6 +96,39 @@ def test_wrong_bus_and_expired_ack_cannot_disable_aprk():
   assert session.reason == "session_timeout"
 
 
+@pytest.mark.parametrize("condition", ["fresh", "stale", "crc", "missing", "disable_timeout", "restored"])
+def test_unanswered_session_does_not_repeat_restore_with_verified_stock(condition):
+  session = spas.Session(0)
+  now = begin_handoff(session)
+  if condition == "disable_timeout":
+    reply(session, now + 0.02, APRK.extended_ack)
+    assert update(session, now + 0.03) == [(APRK.request_addr, APRK.disable, 0)]
+  for elapsed in (0.15, 0.30):
+    assert update(session, now + elapsed) == []
+  assert update(session, now + 0.45) == [(APRK.request_addr, APRK.enable, 0)]
+  assert update(session, now + 0.86) == [(APRK.request_addr, APRK.default, 0)]
+  if condition == "restored":
+    reply(session, now + 0.87, APRK.default_ack)
+    assert update(session, now + 0.88) == []
+  assert update(session, now + 1.27) == []
+  if condition != "missing":
+    stock(session, now + 1.30)
+    assert update(session, now + 1.49) == []
+  if condition == "restored":
+    assert session.state == "idle"
+    return
+  if condition not in ("missing", "stale"):
+    stock(session, now + 2.08, wrong=condition)
+  sends = update(session, now + 2.28)
+  if condition == "fresh":
+    assert sends == []
+    assert session.state == "failed" and session.reason == "restore_unconfirmed"
+    assert update(session, now + 2.29, request="another") == []
+  else:
+    assert sends == [(APRK.request_addr, APRK.enable, 0)]
+    assert session.state == "restore_enable"
+
+
 def test_stock_must_remain_fresh_until_disable_request():
   session = spas.Session(0)
   now = begin_handoff(session)

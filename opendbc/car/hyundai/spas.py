@@ -186,7 +186,11 @@ class Session:
         return []
 
     if now - self.changed >= APRK.restore_timeout_s:
-      if self.restore_attempts >= APRK.max_restore_attempts:
+      # An unanswered initial session never sent disable. If both stock streams
+      # are still healthy, end the retries after one full restore, but never
+      # rearm without an ECU acknowledgement.
+      no_handoff = self.reason == "session_timeout" and self.stock_resumed and self.stock_ready(now)
+      if no_handoff or self.restore_attempts >= APRK.max_restore_attempts:
         self.enter("failed", now)
         self.reason = "restore_unconfirmed"
       else:

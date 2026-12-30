@@ -129,8 +129,13 @@ class CarInterface(CarInterfaceBase):
       panda_ecan = 1 if lka_steering and not ret.flags & HyundaiFlags.CANFD_CAMERA_SCC else 0
       if (not docs and not ret.flags & HyundaiFlags.CANFD_ENABLE_BLINKERS and CAN.ECAN % 4 == panda_ecan and
           Params().get_bool("CanfdBlinkerControl") and spas_compatible(fingerprint, CAN.ECAN)):
-        ret.flags |= HyundaiFlags.CANFD_SPAS_BLINKERS.value
-        ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_SPAS_BLINKERS.value
+        # Select one transport at startup. Never switch to a diagnostic takeover on failure.
+        sync = Params().get_bool("CanfdBlinkerSync")
+        if not sync or (candidate == CAR.HYUNDAI_IONIQ5_PE and CAN.ECAN == 0 and camera_scc and lka_steering and
+                        not ret.flags & HyundaiFlags.HYBRID):
+          ret.flags |= HyundaiFlags.CANFD_SPAS_BLINKERS.value
+          mode = HyundaiSafetyFlags.CANFD_SPAS_SYNC if sync else HyundaiSafetyFlags.CANFD_SPAS_BLINKERS
+          ret.safetyConfigs[-1].safetyParam |= mode.value
 
     else:
       # Shared configuration for non CAN-FD cars

@@ -379,6 +379,7 @@ static int set_hooks_copy(uint16_t mode, uint16_t param) {
   };
 
   safety_config cfg = {0};
+  safety_setup.deferred_addr = 0U;
 
   int set_status = -1;  // not set
   int hook_config_count = SAFETY_ARRAY_LEN(safety_hook_registry);
@@ -409,6 +410,67 @@ bool safety_rx_hook(const CANPacket_t *msg) {
   current_copy = &safety_a;
   bool valid = rx_hook_copy(msg);
   return safety_redundancy_check(valid == valid_b) && valid;
+}
+
+static bool tx_defer_copy(const CANPacket_t *msg, bool packet_valid) {
+  const safety_config *cfg = &safety_setup.current_safety_config;
+  const bool eligible = packet_valid && !safety.relay_malfunction && tx_msg_safety_check(msg, cfg->tx_msgs, cfg->tx_msgs_len);
+  // Deliver even a malformed replacement to revoke any earlier pending intent.
+  return (msg->addr == safety_setup.deferred_addr) && (safety_setup.current_hooks->tx_defer != NULL) &&
+         safety_setup.current_hooks->tx_defer(msg, eligible);
+}
+
+// A deferred request must never reach the bus, even if only one copy accepts it.
+bool safety_tx_defer_hook(const CANPacket_t *msg, bool packet_valid) {
+  bool consumed = false;
+  if ((safety_setup.deferred_addr != 0U) && (msg->addr == safety_setup.deferred_addr)) {
+    safety_ts = microsecond_timer_get();
+    current_copy = &safety_b;
+    const bool consumed_b = tx_defer_copy(msg, packet_valid);
+    current_copy = &safety_a;
+    const bool consumed_a = tx_defer_copy(msg, packet_valid);
+    consumed = !safety_redundancy_check(consumed_a == consumed_b) || consumed_a;
+  }
+  return consumed;
+}
+
+static bool rx_response_copy(const CANPacket_t *msg, CANPacket_t *response) {
+  bool allowed = false;
+  if ((msg->addr == safety_setup.deferred_addr) && (safety_setup.current_hooks->rx_response != NULL) &&
+      safety_setup.current_hooks->rx_response(msg, response)) {
+    // Run the ordinary whitelist, mode TX checks and relay check on the final bytes.
+    safety.checking_rx_response = true;
+    allowed = tx_hook_copy(response);
+    safety.checking_rx_response = false;
+  }
+  return allowed;
+}
+
+// Bind a response to this exact RX call. Never accept an independently supplied TX payload.
+bool safety_rx_hook_with_response(const CANPacket_t *msg, CANPacket_t *response, bool *send_response) {
+  const bool valid = safety_rx_hook(msg);
+  *send_response = false;
+  if (valid && (safety_setup.deferred_addr != 0U) && (msg->addr == safety_setup.deferred_addr)) {
+    CANPacket_t response_b;
+    current_copy = &safety_b;
+    const bool allowed_b = rx_response_copy(msg, &response_b);
+    current_copy = &safety_a;
+    const bool allowed = rx_response_copy(msg, response);
+    bool same = allowed == allowed_b;
+    if (allowed && allowed_b) {
+      same = (response->addr == response_b.addr) && (response->bus == response_b.bus) &&
+             (response->data_len_code == response_b.data_len_code) && (response->fd == response_b.fd) &&
+             (response->extended == response_b.extended) && (response->returned == response_b.returned) &&
+             (response->rejected == response_b.rejected);
+      for (uint32_t i = 0U; i < GET_LEN(response); i++) {
+        if (response->data[i] != response_b.data[i]) {
+          same = false;
+        }
+      }
+    }
+    *send_response = safety_redundancy_check(same) && allowed;
+  }
+  return valid;
 }
 
 bool safety_tx_hook(CANPacket_t *msg) {

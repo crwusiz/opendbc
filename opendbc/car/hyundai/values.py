@@ -94,6 +94,7 @@ class HyundaiSafetyFlags(IntFlag):
   ALT_LIMITS_2 = 512
   CANFD_ANGLE_STEER_MSG = 1024
   CANFD_SPAS_BLINKERS = 4096
+  CANFD_SPAS_SYNC = 8192
 
 
 # Hyundai/Kia/Genesis SCC (Smart Cruise Control) and steering architecture:

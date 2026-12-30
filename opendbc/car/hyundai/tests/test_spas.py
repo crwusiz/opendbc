@@ -176,3 +176,40 @@ def test_session_lifetime_is_capped_and_failed_restore_is_not_retried_indefinite
   assert session.state == "failed"
   now = stock(session, now + 18.0)
   assert update(session, now + 0.01, request="lane-change-2") == []
+
+
+@pytest.mark.parametrize("wrong_byte", [None, 16, 27])
+def test_sync_compares_the_whole_echo_against_the_received_stock_frame(wrong_byte):
+  session = spas.SyncSession(0)
+  now = stock(session)
+  update(session, now, request=None)
+  assert update(session, now + .005) == [spas.frame(SPAS.indicator_addr, 39, "left", 0)]
+  reply(session, now + .006, APRK.extended_ack)
+  assert update(session, now + .01) == [] and session.state == "sync_wait"
+  data = bytearray(spas.frame(SPAS.indicator_addr, 40, None, 0).dat)
+  data[16], data[27] = 0x13, 0xC5
+  data[:2] = spas.checksum(SPAS.indicator_addr, data).to_bytes(2, "little")
+  session.observe(0x165, 0, spas.frame(0x165, 4, None, 0).dat, now + .02)
+  session.observe(SPAS.indicator_addr, 0, bytes(data), now + .02)
+  data[16] |= 0x60
+  data[2] += 1
+  if wrong_byte is not None:
+    data[wrong_byte] ^= 1
+  data[:2] = spas.checksum(SPAS.indicator_addr, data).to_bytes(2, "little")
+  session.observe(SPAS.indicator_addr, 128, bytes(data), now + .021)
+  result = update(session, now + .022)
+  assert result == [spas.frame(SPAS.indicator_addr, 40, "left" if wrong_byte is None else None, 0)]
+  assert session.state == ("active" if wrong_byte is None else "failed")
+
+
+def test_sync_does_not_retry_after_stock_dropout_until_a_new_request():
+  session = spas.SyncSession(0)
+  now = stock(session)
+  update(session, now, request=None)
+  assert update(session, now + .005)
+  assert update(session, now + .05) == [spas.frame(SPAS.indicator_addr, 39, None, 0)]
+  assert session.state == "idle"
+  now = stock(session, now + .06)
+  assert update(session, now + .001) == []
+  update(session, now + .005, request=None)
+  assert update(session, now + .01) == [spas.frame(SPAS.indicator_addr, 39, "left", 0)]

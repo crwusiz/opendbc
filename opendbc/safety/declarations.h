@@ -227,6 +227,8 @@ typedef bool (*get_quality_flag_valid_t)(const CANPacket_t *msg);
 typedef safety_config (*safety_hook_init)(uint16_t param);
 typedef void (*rx_hook)(const CANPacket_t *msg);
 typedef bool (*tx_hook)(const CANPacket_t *msg);  // returns true if the message is allowed
+typedef bool (*tx_defer_hook)(const CANPacket_t *msg, bool packet_valid);
+typedef bool (*rx_response_hook)(const CANPacket_t *msg, CANPacket_t *response);
 typedef bool (*fwd_hook)(int bus_num, int addr);      // returns true if the message should be blocked from forwarding
 
 typedef struct {
@@ -234,6 +236,8 @@ typedef struct {
   rx_hook rx;
   rx_hook rx_observe;  // receive optional frames without making them required RX checks
   tx_hook tx;
+  tx_defer_hook tx_defer;  // consume a local request, never authorize the host packet for TX
+  rx_response_hook rx_response;
   fwd_hook fwd;
   get_checksum_t get_checksum;
   compute_checksum_t compute_checksum;
@@ -242,6 +246,8 @@ typedef struct {
 } safety_hooks;
 
 bool safety_rx_hook(const CANPacket_t *msg);
+bool safety_rx_hook_with_response(const CANPacket_t *msg, CANPacket_t *response, bool *send_response);
+bool safety_tx_defer_hook(const CANPacket_t *msg, bool packet_valid);
 bool safety_tx_hook(CANPacket_t *msg);
 bool get_longitudinal_allowed(void);
 
@@ -309,6 +315,16 @@ typedef struct {
   bool stalk_pressed;
   bool restore_ack;
   bool tx_seen[2];
+  bool sync_pending;
+  bool sync_mdps_ok;
+  bool sync_gas;
+  bool sync_brake;
+  bool sync_pedals_seen[2];
+  uint32_t sync_pedal_at[2];
+  uint32_t sync_wheels_at;
+  uint32_t sync_mdps_at;
+  uint32_t sync_requested_at;
+  uint8_t sync_counter;
 } HyundaiSpasState;
 
 typedef struct {
@@ -366,6 +382,7 @@ typedef struct {
   uint32_t hyundai_canfd_bus0_timestamps[HYUNDAI_CANFD_BUS0_BLOCK_COUNT];
   uint32_t hyundai_canfd_bus2_timestamps[HYUNDAI_CANFD_BUS2_BLOCK_COUNT];
   HyundaiSpasState hyundai_spas;
+  bool checking_rx_response;
 
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
@@ -386,6 +403,7 @@ typedef struct {
   uint16_t current_safety_mode;
   uint16_t current_safety_param;
   const safety_hooks *current_hooks;
+  uint32_t deferred_addr;  // zero disables deferred requests
   safety_config current_safety_config;
   int alternative_experience;
 
@@ -414,6 +432,7 @@ typedef struct {
   bool hyundai_canfd_lka_steer_msg_alt;
   bool hyundai_canfd_angle_steer_msg;
   bool hyundai_canfd_spas;
+  bool hyundai_canfd_spas_sync;
 
   bool nissan_alt_eps;
 

@@ -14,6 +14,9 @@
 #define HYUNDAI_SPAS_ACK_TIMEOUT_US 400000U
 #define HYUNDAI_SPAS_WATCHDOG_US 1500000U
 #define HYUNDAI_SPAS_LEASE_US 10000000U
+#define HYUNDAI_SPAS_SYNC_STOCK_US 40000U
+#define HYUNDAI_SPAS_SYNC_INTENT_US 35000U
+#define HYUNDAI_SPAS_SYNC_GAP_US 200000U
 
 static unsigned int hyundai_spas_bus(void) {
   return (safety_setup.hyundai_canfd_lka_steer_msg && !safety_setup.hyundai_camera_scc) ? 1U : 0U;
@@ -110,18 +113,37 @@ static void hyundai_spas_rx_ack(const CANPacket_t *msg) {
   }
 }
 
+static bool hyundai_spas_sync_ready(void) {
+  const HyundaiSpasState *spas = &safety.hyundai_spas;
+  return safety_setup.hyundai_canfd_spas_sync && hyundai_spas_can_tx() && !safety_redundancy_fault &&
+         safety.vehicle_moving && !spas->sync_gas && !spas->sync_brake && !safety.steering_disengage &&
+         spas->sync_mdps_ok && (safety_get_ts_elapsed(safety_ts, spas->sync_mdps_at) < HYUNDAI_SPAS_STOCK_PERIOD_US) &&
+         spas->sync_pedals_seen[0] && spas->sync_pedals_seen[1] &&
+         (safety_get_ts_elapsed(safety_ts, spas->sync_pedal_at[0]) < HYUNDAI_SPAS_STOCK_PERIOD_US) &&
+         (safety_get_ts_elapsed(safety_ts, spas->sync_pedal_at[1]) < HYUNDAI_SPAS_STOCK_PERIOD_US) &&
+         (safety_get_ts_elapsed(safety_ts, spas->sync_wheels_at) < HYUNDAI_SPAS_STOCK_PERIOD_US) &&
+         (spas->stock_direction == 0U) && hyundai_spas_stock_ready() &&
+         (safety_get_ts_elapsed(safety_ts, spas->rx_at[0]) < HYUNDAI_SPAS_SYNC_STOCK_US) &&
+         (safety_get_ts_elapsed(safety_ts, spas->rx_at[1]) < HYUNDAI_SPAS_SYNC_STOCK_US);
+}
+
 static void hyundai_spas_rx_observe(const CANPacket_t *msg) {
-  if (safety_setup.hyundai_canfd_spas && (msg->bus == hyundai_spas_bus()) && !msg->returned && !msg->rejected) {
+  if ((safety_setup.hyundai_canfd_spas || safety_setup.hyundai_canfd_spas_sync) &&
+      (msg->bus == hyundai_spas_bus()) && !msg->returned && !msg->rejected && !msg->extended) {
     HyundaiSpasState *spas = &safety.hyundai_spas;
     if ((msg->addr == 0x165U) || (msg->addr == 0x16AU)) {
       hyundai_spas_rx_stock(msg);
     } else if (msg->addr == 0x3C1U) {
       hyundai_spas_rx_stalk(msg);
-    } else if (msg->addr == 0x7B9U) {
+    } else if (safety_setup.hyundai_canfd_spas && (msg->addr == 0x7B9U)) {
       hyundai_spas_rx_ack(msg);
     } else {
     }
 
+    if (spas->sync_pending && (!hyundai_spas_sync_ready() ||
+        (safety_get_ts_elapsed(safety_ts, spas->sync_requested_at) >= HYUNDAI_SPAS_SYNC_INTENT_US))) {
+      spas->sync_pending = false;
+    }
     if (hyundai_spas_takeover_pending() && !hyundai_spas_can_tx()) {
       spas->phase = HYUNDAI_SPAS_RESTORE;
     }
@@ -233,9 +255,74 @@ static bool hyundai_spas_tx_indicator(const CANPacket_t *msg) {
   return allowed;
 }
 
+// The host packet is a local intent only. A neutral intent cancels it even
+// during disengagement. Never store a host payload for later transmission.
+static bool hyundai_spas_defer(const CANPacket_t *msg, bool packet_valid) {
+  HyundaiSpasState *spas = &safety.hyundai_spas;
+  bool valid = packet_valid && safety_setup.hyundai_canfd_spas_sync && msg_matches(msg, 0x16AU, 0U, 32U) &&
+               !msg->extended && !msg->returned && !msg->rejected && hyundai_spas_checksum_valid(msg);
+  spas->sync_pending = false;
+  if (valid) {
+    const uint8_t direction = msg->data[16];
+    valid = (direction == 0U) || (direction == 0x60U) || (direction == 0x80U);
+    for (uint32_t i = 3U; i < 32U; i++) {
+      if ((i != 16U) && (msg->data[i] != 0U)) {
+        valid = false;
+      }
+    }
+    if (valid && (direction != 0U) && hyundai_spas_sync_ready() && (msg->data[2] == spas->rx_counter[1])) {
+      const bool new_lease = (spas->tx_direction == 0U) ||
+                             (safety_get_ts_elapsed(safety_ts, spas->sync_requested_at) >= HYUNDAI_SPAS_SYNC_GAP_US);
+      if (new_lease) {
+        spas->started_at = safety_ts;
+        spas->tx_direction = direction;
+      }
+      spas->sync_requested_at = safety_ts;
+      spas->sync_counter = msg->data[2];
+      spas->sync_pending = (direction == spas->tx_direction) &&
+                           (safety_get_ts_elapsed(safety_ts, spas->started_at) < HYUNDAI_SPAS_LEASE_US);
+    }
+  }
+  return valid;
+}
+
+// Consume an intent once, on the next neutral, continuous SPAS2 only. Copy
+// every unrelated stock bit, including the low five bits of the lamp byte.
+static bool hyundai_spas_response(const CANPacket_t *msg, CANPacket_t *response) {
+  HyundaiSpasState *spas = &safety.hyundai_spas;
+  bool respond = false;
+  if (spas->sync_pending && (msg->bus == 0U) && !msg->returned && !msg->rejected && !msg->extended) {
+    spas->sync_pending = false;
+    respond = msg_matches(msg, 0x16AU, 0U, 32U) && (msg->fd != 0U) && hyundai_spas_sync_ready() &&
+              (msg->data[2] == (uint8_t)(spas->sync_counter + 1U)) &&
+              (safety_get_ts_elapsed(safety_ts, spas->sync_requested_at) < HYUNDAI_SPAS_SYNC_INTENT_US);
+    if (respond) {
+      *response = *msg;
+      response->data[2] = (uint8_t)(msg->data[2] + 1U);
+      response->data[16] |= spas->tx_direction;
+      const uint32_t crc = hyundai_common_canfd_compute_checksum(response);
+      response->data[0] = (uint8_t)crc;
+      response->data[1] = (uint8_t)(crc >> 8);
+    }
+  }
+  return respond;
+}
+
 static bool hyundai_spas_tx(const CANPacket_t *msg) {
   bool allowed = false;
-  if (safety_setup.hyundai_canfd_spas && (msg->bus == hyundai_spas_bus()) && !safety.relay_malfunction) {
+  if (safety_setup.hyundai_canfd_spas_sync) {
+    HyundaiSpasState *spas = &safety.hyundai_spas;
+    allowed = safety.checking_rx_response && msg_matches(msg, 0x16AU, 0U, 32U) && hyundai_spas_sync_ready() &&
+              (spas->rx_at[1] == safety_ts) && (msg->data[2] == (uint8_t)(spas->rx_counter[1] + 1U)) &&
+              ((spas->tx_direction == 0x60U) || (spas->tx_direction == 0x80U)) &&
+              ((msg->data[16] & 0xE0U) == spas->tx_direction) && hyundai_spas_checksum_valid(msg) &&
+              (safety_get_ts_elapsed(safety_ts, spas->started_at) < HYUNDAI_SPAS_LEASE_US) &&
+              (!spas->tx_seen[1] || (safety_get_ts_elapsed(safety_ts, spas->tx_at[1]) >= 15000U));
+    if (allowed) {
+      spas->tx_at[1] = safety_ts;
+      spas->tx_seen[1] = true;
+    }
+  } else if (safety_setup.hyundai_canfd_spas && (msg->bus == hyundai_spas_bus()) && !safety.relay_malfunction) {
     if (hyundai_spas_takeover_pending() && !hyundai_spas_can_tx()) {
       safety.hyundai_spas.phase = HYUNDAI_SPAS_RESTORE;
     }

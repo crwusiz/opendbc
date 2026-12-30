@@ -212,6 +212,13 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
   if (msg_matches(msg, 0xeaU, pt_bus)) {
     int torque_driver_new = from_offset(GET_BYTES_LE(msg, 10, 2) & 0x1FFFU, 4095);
     update_sample(&safety.torque_driver, torque_driver_new);
+    if (safety_setup.hyundai_canfd_spas_sync) {
+      // CAN-FD driver threshold and MDPS faults used by CarState. Veto a
+      // pending indication even between host updates, without changing EPS control.
+      safety.hyundai_spas.sync_mdps_ok = (torque_driver_new >= -250) && (torque_driver_new <= 250) &&
+                                         ((msg->data[6] & 0xC0U) == 0U) && ((msg->data[18] & 0x70U) == 0U);
+      safety.hyundai_spas.sync_mdps_at = safety_ts;
+    }
   }
 
   // steering angle
@@ -241,6 +248,11 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
   // gas press, different for EV, hybrid, and ICE models
   if (msg_matches(msg, 0x35U, pt_bus) && safety_setup.hyundai_ev_gas_signal) {
     safety.gas_pressed = msg->data[5] != 0U;
+    if (safety_setup.hyundai_canfd_spas_sync) {
+      safety.hyundai_spas.sync_gas = safety.gas_pressed;
+      safety.hyundai_spas.sync_pedals_seen[0] = true;
+      safety.hyundai_spas.sync_pedal_at[0] = safety_ts;
+    }
   }
   if (msg_matches(msg, 0x105U, pt_bus) && safety_setup.hyundai_hybrid_gas_signal) {
     safety.gas_pressed = ((msg->data[12] >> 7) | msg->data[13] | (msg->data[14] & 1U)) != 0U;
@@ -252,10 +264,18 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
   // brake press
   if (msg_matches(msg, 0x175U, pt_bus)) {
     safety.brake_pressed = GET_BIT(msg, 81U);
+    if (safety_setup.hyundai_canfd_spas_sync) {
+      safety.hyundai_spas.sync_brake = safety.brake_pressed;
+      safety.hyundai_spas.sync_pedals_seen[1] = true;
+      safety.hyundai_spas.sync_pedal_at[1] = safety_ts;
+    }
   }
 
   // vehicle moving
   if (msg_matches(msg, 0xa0U, pt_bus)) {
+    if (safety_setup.hyundai_canfd_spas_sync) {
+      safety.hyundai_spas.sync_wheels_at = safety_ts;
+    }
     uint32_t fl = (GET_BYTES_LE(msg, 8, 2)) & 0x3FFFU;
     uint32_t fr = (GET_BYTES_LE(msg, 10, 2)) & 0x3FFFU;
     uint32_t rl = (GET_BYTES_LE(msg, 12, 2)) & 0x3FFFU;
@@ -405,6 +425,7 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   const uint16_t HYUNDAI_PARAM_CANFD_ALT_BUTTONS = 32;
   const uint16_t HYUNDAI_PARAM_CANFD_ANGLE_STEER_MSG = 1024;
   const uint16_t HYUNDAI_PARAM_CANFD_SPAS = 4096;
+  const uint16_t HYUNDAI_PARAM_CANFD_SPAS_SYNC = 8192;
 
   HYUNDAI_CANFD_SPAS_TX_VARIANTS(HYUNDAI_CANFD_LKA_STEER_MSG_TX_MSGS, 1,
     HYUNDAI_CANFD_LKA_STEER_MSG_COMMON_TX_MSGS(0, 1)
@@ -447,6 +468,10 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     HYUNDAI_CANFD_LKA_STEER_LONG_TX_MSGS
     HYUNDAI_SPAS_TX_MSGS(0)
   };
+  static const CanMsg HYUNDAI_CANFD_LKA_STEER_MSG_LONG_CAMERA_SCC_SYNC_TX_MSGS[] = {
+    HYUNDAI_CANFD_LKA_STEER_LONG_TX_MSGS
+    {0x16AU, 0U, 32U, .check_relay = false},
+  };
 #undef HYUNDAI_CANFD_LKA_STEER_LONG_TX_MSGS
 
   HYUNDAI_CANFD_SPAS_TX_VARIANTS(HYUNDAI_CANFD_LFA_STEER_MSG_TX_MSGS, 0,
@@ -470,7 +495,12 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   safety_setup.hyundai_canfd_alt_buttons = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ALT_BUTTONS);
   safety_setup.hyundai_canfd_angle_steer_msg = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ANGLE_STEER_MSG);
   safety_setup.hyundai_canfd_lka_steer_msg_alt = GET_FLAG(param, HYUNDAI_PARAM_CANFD_LKA_STEER_MSG_ALT) || safety_setup.hyundai_canfd_angle_steer_msg;
-  safety_setup.hyundai_canfd_spas = GET_FLAG(param, HYUNDAI_PARAM_CANFD_SPAS);
+  const bool aprk = GET_FLAG(param, HYUNDAI_PARAM_CANFD_SPAS);
+  const bool sync = GET_FLAG(param, HYUNDAI_PARAM_CANFD_SPAS_SYNC);
+  safety_setup.hyundai_canfd_spas = aprk && !sync;
+  safety_setup.hyundai_canfd_spas_sync = sync && !aprk && safety_setup.hyundai_ev_gas_signal &&
+                                        safety_setup.hyundai_longitudinal && safety_setup.hyundai_camera_scc &&
+                                        safety_setup.hyundai_canfd_lka_steer_msg && safety_setup.hyundai_canfd_angle_steer_msg;
 
   safety_config ret;
   if (safety_setup.hyundai_longitudinal) {
@@ -485,7 +515,10 @@ static safety_config hyundai_canfd_init(uint16_t param) {
       ret = safety_setup.hyundai_camera_scc ?
         BUILD_SAFETY_CFG(hyundai_canfd_lka_steer_msg_long_rx_checks_camera_scc, HYUNDAI_CANFD_LKA_STEER_MSG_LONG_TX_MSGS) :
         BUILD_SAFETY_CFG(hyundai_canfd_lka_steer_msg_long_rx_checks, HYUNDAI_CANFD_LKA_STEER_MSG_LONG_TX_MSGS);
-      if (safety_setup.hyundai_canfd_spas) {
+      if (safety_setup.hyundai_canfd_spas_sync) {
+        safety_setup.deferred_addr = 0x16AU;
+        SET_TX_MSGS(HYUNDAI_CANFD_LKA_STEER_MSG_LONG_CAMERA_SCC_SYNC_TX_MSGS, ret);
+      } else if (safety_setup.hyundai_canfd_spas) {
         if (safety_setup.hyundai_camera_scc) {
           SET_TX_MSGS(HYUNDAI_CANFD_LKA_STEER_MSG_LONG_CAMERA_SCC_SPAS_TX_MSGS, ret);
         } else {
@@ -595,6 +628,8 @@ static const safety_hooks hyundai_canfd_hooks = {
   .rx = hyundai_canfd_rx_hook,
   .rx_observe = hyundai_spas_rx_observe,
   .tx = hyundai_canfd_tx_hook,
+  .tx_defer = hyundai_spas_defer,
+  .rx_response = hyundai_spas_response,
   .fwd = hyundai_canfd_fwd_hook,
   .get_counter = hyundai_canfd_get_counter,
   .get_checksum = hyundai_canfd_get_checksum,
